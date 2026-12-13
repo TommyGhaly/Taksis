@@ -183,9 +183,12 @@ def export_google_sheet_to_excel(spreadsheet, church_name, sheet_creds):
             return None
 
 def sheet_set_up_properly(sh):
-    """Check that both the attendance grid and the statistics tab exist."""
-    worksheet_titles = [ws.title for ws in sh.worksheets()]
-    return all(title in worksheet_titles for title in SHEET_TITLES)
+    """True when the spreadsheet holds exactly the expected tabs.
+
+    Exact, not "contains", so a leftover tab (an old Statistics tab) sends
+    the sheet through set_up_sheet_pages, which removes it.
+    """
+    return [ws.title for ws in sh.worksheets()] == SHEET_TITLES
 
 def set_up_sheet_pages(sh):
     """
@@ -242,17 +245,21 @@ def get_servants_data(servants_meeting_reference, db):
             servant_data = servant_doc.to_dict()
             servant_id = servant_doc.id
             
-            # Try to get servant name from users collection
+            # App users: the users doc owns the current name. Manual people
+            # have no users doc, so fall back to the name stored on their own
+            # Servants Meeting doc; the raw id is the last resort.
             servant_name = None
             try:
                 user_doc = db.collection("users").document(servant_id).get()
                 if user_doc.exists:
-                    user_data = user_doc.to_dict()
-                    servant_name = user_data.get("name", servant_id)
-                else:
-                    servant_name = servant_id
-            except:
-                servant_name = servant_id
+                    servant_name = (user_doc.to_dict() or {}).get("name")
+            except Exception:
+                pass
+            servant_name = (
+                (servant_name or "").strip()
+                or (servant_data.get("name") or "").strip()
+                or servant_id
+            )
             
             # Extract attendance data
             attendance_data = interpret_dates(servant_data)
@@ -355,6 +362,15 @@ def write_to_sheet(sh, servant_dict, date_array, servant_names):
         sh.update(values=[["Servant Name"]], range_name='A1')
         sh.update(values=[date_array], range_name='B1')
         sh.update(values=[[name] for name in servant_names], range_name='A2')
+
+        # Blank anything below the roster, so someone removed since the last
+        # run doesn't linger as a stale row at the bottom.
+        first_stale_row = len(servant_names) + 2
+        if sh.row_count >= first_stale_row:
+            sh.batch_clear([
+                "A%d:%s" % (first_stale_row,
+                            gspread.utils.rowcol_to_a1(sh.row_count, sh.col_count))
+            ])
 
         # Prepare attendance values
         attendance_values = []
