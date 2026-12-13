@@ -9,6 +9,9 @@ church ends up with four files rather than two:
     sunday_school_statistics.xlsx  <- per-student stats          (this module)
     servants_statistics.xlsx       <- per-servant stats          (this module)
 
+On SharePoint each pair sits under Reports/Sunday School/<school year>/ or
+Reports/Servants Meeting/<school year>/.
+
 You create the two statistics spreadsheets by hand and register them once;
 their IDs are then stored on the church document and reused forever after.
 
@@ -21,7 +24,7 @@ are set up. Run with --register-sunday-school / --register-servants to attach
 one; see missing_sheet_help() for the full walkthrough.
 
 Everything here is driven by generate_statistics.py. The weekly Monday job
-(main.generate_sheets) also refreshes the Sunday School statistics.
+(main.generate_sheets) also refreshes both statistics spreadsheets.
 """
 
 import json
@@ -232,7 +235,7 @@ def export_spreadsheet_to_excel(spreadsheet, sheet_creds, destination=None):
 
 
 def upload_stats_to_sharepoint(excel_path, file_name, get_access_token, upload,
-                               config_path):
+                               config_path, school_year=None):
     """
     Push an already-built .xlsx to SharePoint.
 
@@ -243,6 +246,9 @@ def upload_stats_to_sharepoint(excel_path, file_name, get_access_token, upload,
 
     The token, uploader and config path are injected so this module does not
     duplicate credential handling that already exists elsewhere.
+
+    ``school_year`` ("2024-2025") files it under a past year's folder;
+    omitted, the uploader uses the current school year.
 
     Returns:
         True when the file reached SharePoint.
@@ -259,7 +265,8 @@ def upload_stats_to_sharepoint(excel_path, file_name, get_access_token, upload,
         with open(config_path) as f:
             drive_id = json.load(f)["sharepoint_drive_id"]
 
-        return bool(upload(excel_path, file_name, access_token, drive_id))
+        return bool(upload(excel_path, file_name, access_token, drive_id,
+                           school_year=school_year))
 
     except Exception as e:
         print("    SharePoint upload failed: %s" % e)

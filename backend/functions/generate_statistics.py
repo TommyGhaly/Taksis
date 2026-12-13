@@ -8,7 +8,10 @@ grids the weekly job maintains. Each church ends up with four files:
     attendance.xlsx                 grades, one worksheet each   (weekly job)
     servants_attendance.xlsx        servants grid                (weekly job)
     sunday_school_statistics.xlsx   per-student stats            (weekly job + this script)
-    servants_statistics.xlsx        per-servant stats            (this script)
+    servants_statistics.xlsx        per-servant stats            (weekly job + this script)
+
+On SharePoint they land in Reports/Sunday School/<school year>/ and
+Reports/Servants Meeting/<school year>/.
 
 ONE-TIME SETUP, per church. The service account has no Drive storage of its
 own and so cannot create spreadsheets - create them yourself, share them with
@@ -29,6 +32,7 @@ Run it whenever you want the numbers refreshed:
     python generate_statistics.py --dry-run            # print, touch nothing
     python generate_statistics.py --no-upload          # skip SharePoint
     python generate_statistics.py --list-churches
+    python generate_statistics.py --school-year 2024   # backfill 2024-2025's file
 
 Statistics are computed per person - one row per student and per servant -
 grouped by grade for Sunday School. See attendance_statistics.py for what each
@@ -208,6 +212,7 @@ def build_and_deliver(year_sheets, church_name, file_name, uploader, args):
             uploader.get_microsoft_access_token,
             uploader.upload_to_sharepoint,
             attendance_sheets.get_file_path("microsoft_config.json"),
+            school_year=backfill_label(args),
         )
         log("    %s SharePoint: %s" % ("✅" if ok else "⚠️ ", file_name))
 
@@ -219,15 +224,23 @@ def build_and_deliver(year_sheets, church_name, file_name, uploader, args):
                 pass
 
 
-def year_windows():
+def backfill_label(args):
+    """The --school-year folder label ("2024-2025"), or None for the current year."""
+    start = getattr(args, "school_year", None)
+    return None if start is None else attendance_statistics.school_year_label(start)
+
+
+def year_windows(current=None):
     """
-    The school years to report, newest first.
+    The school years to report, newest first: ``current`` (the year it
+    started in; defaults to this school year) and the one before it.
 
     Returns (start_year, label, weeks, worksheet_title) tuples. The prior year
     is included so a rise or fall can be seen; it is dropped later if no
     records fall inside it.
     """
-    current = attendance_statistics.current_school_year()
+    if current is None:
+        current = attendance_statistics.current_school_year()
     return [
         (current, attendance_statistics.school_year_label(current),
          attendance_statistics.school_year_weeks(current),
@@ -280,7 +293,7 @@ def generate_sunday_school(db, client, sheet_creds, args):
             cache.fetch_all_data_batch(church.reference.collection("Sunday School"))
 
             year_sheets = []
-            for _start, label, weeks, worksheet_title in year_windows():
+            for _start, label, weeks, worksheet_title in year_windows(args.school_year):
                 # Same fixed window for every grade, so percentages are
                 # comparable across grades rather than each grade having its
                 # own earliest-record denominator.
@@ -311,6 +324,17 @@ def generate_sunday_school(db, client, sheet_creds, args):
 
             if args.dry_run:
                 print_sections(year_sheets[0][1])
+                written += 1
+                continue
+
+            if args.school_year is not None:
+                # Backfill: the Google statistics sheet always shows the
+                # current year, so only that year's .xlsx is built and filed.
+                build_and_deliver(
+                    year_sheets, church_name,
+                    statistics_export.SUNDAY_SCHOOL_STATS_FILENAME,
+                    attendance_sheets, args,
+                )
                 written += 1
                 continue
 
@@ -377,7 +401,7 @@ def generate_servants(db, client, sheet_creds, args):
                 continue
 
             year_sheets = []
-            for _start, label, weeks, worksheet_title in year_windows():
+            for _start, label, weeks, worksheet_title in year_windows(args.school_year):
                 people = [dict(records or []) for records in servant_dict.values()]
                 if not has_records(people, weeks):
                     log("  %s: no records in this window, skipping" % label)
@@ -401,6 +425,17 @@ def generate_servants(db, client, sheet_creds, args):
 
             if args.dry_run:
                 print_sections(year_sheets[0][1])
+                written += 1
+                continue
+
+            if args.school_year is not None:
+                # Backfill: the Google statistics sheet always shows the
+                # current year, so only that year's .xlsx is built and filed.
+                build_and_deliver(
+                    year_sheets, church_name,
+                    statistics_export.SERVANTS_STATS_FILENAME,
+                    servants_attendance_sheets, args,
+                )
                 written += 1
                 continue
 
@@ -436,6 +471,16 @@ def generate_servants(db, client, sheet_creds, args):
     return written, skipped
 
 
+def _weekly_job_context():
+    db = attendance_sheets.initialize_firebase()
+    client, sheet_creds = attendance_sheets.initialize_google_sheets()
+    args = argparse.Namespace(
+        church=None, dry_run=False, no_upload=False, save_xlsx=None,
+        school_year=None,
+    )
+    return db, client, sheet_creds, args
+
+
 def refresh_sunday_school_statistics():
     """
     Weekly-job entry point: rewrite every church's Sunday School statistics
@@ -444,12 +489,15 @@ def refresh_sunday_school_statistics():
 
     Churches without a registered statistics sheet are skipped (logged).
     """
-    db = attendance_sheets.initialize_firebase()
-    client, sheet_creds = attendance_sheets.initialize_google_sheets()
-    args = argparse.Namespace(
-        church=None, dry_run=False, no_upload=False, save_xlsx=None,
-    )
-    return generate_sunday_school(db, client, sheet_creds, args)
+    return generate_sunday_school(*_weekly_job_context())
+
+
+def refresh_servants_statistics():
+    """
+    Weekly-job entry point for Servants Meeting, same as running
+    ``python generate_statistics.py --servants``.
+    """
+    return generate_servants(*_weekly_job_context())
 
 
 def list_churches(db):
@@ -490,6 +538,10 @@ def main():
     parser.add_argument("--save-xlsx", metavar="DIR",
                         help="Also keep the printable .xlsx files in DIR "
                              "instead of deleting them after upload.")
+    parser.add_argument("--school-year", metavar="START", type=int,
+                        help="Build a past school year's .xlsx (e.g. 2024 for "
+                             "2024-2025) and file it in that year's SharePoint "
+                             "folder. Leaves the Google statistics sheets alone.")
     parser.add_argument("--register-sunday-school", metavar="URL_OR_ID",
                         help="Attach an existing spreadsheet as this church's "
                              "Sunday School statistics sheet. Needs --church.")

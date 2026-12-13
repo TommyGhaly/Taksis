@@ -6,6 +6,7 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseDownload
 import datetime
 import requests
+import urllib.parse
 import tempfile
 import os
 import io
@@ -45,6 +46,10 @@ GRADES = [
 SHEET_TITLES = list(GRADES)
 
 TARGET_CHURCH_NAME = "St. Philopater and St. Mina, Wayland, MA"
+
+# SharePoint folder for this domain's reports; each school year gets a
+# subfolder holding attendance.xlsx and sunday_school_statistics.xlsx.
+SHAREPOINT_REPORTS_FOLDER = "Reports/Sunday School"
 
 GOOGLE_SCOPES = [
     'https://www.googleapis.com/auth/spreadsheets',
@@ -996,8 +1001,8 @@ def export_google_sheet_to_excel(spreadsheet, church_name, sheet_creds):
     except Exception as e:
         return None
 
-def upload_to_sharepoint(file_path, file_name, access_token, drive_id):
-    """Upload file to SharePoint Teams Sunday School folder."""
+def upload_to_sharepoint(file_path, file_name, access_token, drive_id, school_year=None):
+    """Upload file to this school year's folder under SHAREPOINT_REPORTS_FOLDER."""
     try:
         if not os.path.exists(file_path):
             return False
@@ -1007,8 +1012,9 @@ def upload_to_sharepoint(file_path, file_name, access_token, drive_id):
             "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         }
         
-        school_year = get_school_year()
-        file_path_in_sharepoint = f"General/Attendance%20Reports/{school_year}/{file_name}"
+        school_year = school_year or get_school_year()
+        file_path_in_sharepoint = urllib.parse.quote(
+            f"{SHAREPOINT_REPORTS_FOLDER}/{school_year}/{file_name}")
         upload_url = f"https://graph.microsoft.com/v1.0/drives/{drive_id}/root:/{file_path_in_sharepoint}:/content"
         
         with open(file_path, "rb") as f:

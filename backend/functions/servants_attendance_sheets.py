@@ -6,6 +6,7 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseDownload
 import datetime
 import requests
+import urllib.parse
 import tempfile
 import os
 import io
@@ -16,6 +17,10 @@ import statistics_export
 
 # === CONFIGURATION ===
 TARGET_CHURCH_NAME = "St. Philopater and St. Mina, Wayland, MA"
+
+# SharePoint folder for this domain's reports; each school year gets a
+# subfolder holding servants_attendance.xlsx and servants_statistics.xlsx.
+SHAREPOINT_REPORTS_FOLDER = "Reports/Servants Meeting"
 
 # This spreadsheet holds the attendance grid only. Statistics live in their
 # own spreadsheet - see statistics_export.py.
@@ -82,8 +87,8 @@ def get_school_year():
     else:
         return f"{current_year}-{current_year + 1}"
 
-def upload_to_sharepoint(file_path, file_name, access_token, drive_id):
-    """Upload file to SharePoint Teams St Paul Servants Meeting folder, overwriting if exists."""
+def upload_to_sharepoint(file_path, file_name, access_token, drive_id, school_year=None):
+    """Upload file to this school year's folder under SHAREPOINT_REPORTS_FOLDER, overwriting if exists."""
     import time  # Import here for delay functionality
     
     try:
@@ -95,9 +100,9 @@ def upload_to_sharepoint(file_path, file_name, access_token, drive_id):
             "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         }
         
-        school_year = get_school_year()
-        # Using the correct path at root level (not under Sunday School)
-        file_path_in_sharepoint = f"St%20Paul%20Servants%20Meeting/Attendance%20Reports/{school_year}/{file_name}"
+        school_year = school_year or get_school_year()
+        file_path_in_sharepoint = urllib.parse.quote(
+            f"{SHAREPOINT_REPORTS_FOLDER}/{school_year}/{file_name}")
         upload_url = f"https://graph.microsoft.com/v1.0/drives/{drive_id}/root:/{file_path_in_sharepoint}:/content"
         
         # Read file content once
