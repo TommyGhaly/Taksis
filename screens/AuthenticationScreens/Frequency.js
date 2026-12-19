@@ -17,12 +17,20 @@ import { callFunction } from "../../components/functionCalls";
 import ReactNativeHapticFeedback from "react-native-haptic-feedback";
 import { makeStyles, useTheme, GlassSurface } from "../../theme";
 
+// Where the spinner opens before anyone touches it: a plausible adult birthday,
+// so most people scroll a little instead of a whole lifetime back from today.
+const PICKER_START_DATE = new Date(2000, 0, 1);
+
 const Frequency = ({ route, navigation }) => {
   const styles = useStyles();
   const t = useTheme();
   const { from } = route.params;
   const user = getAuth().currentUser;
-  const [date, setDate] = useState(new Date());
+  // null until the person actually picks a birthday. The picker used to start
+  // on today and Continue saved it as-is, so anyone who skipped the spinner was
+  // stored as age 0. The spinner still needs a value to show, so it opens on
+  // PICKER_START_DATE, but that is never saved unless they move it.
+  const [date, setDate] = useState(null);
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [frequency, setFrequency] = useState(5);
   const fromApplicable = from === "SelectApplicable";
@@ -68,10 +76,12 @@ const Frequency = ({ route, navigation }) => {
       setShowDatePicker(false);
       return;
     }
-    const currentDate = selectedDate || date;
-    setDate(currentDate);
+    if (selectedDate) setDate(selectedDate);
     setShowDatePicker(false);
   };
+
+  const age = date ? calculateAge(date) : null;
+  const dobIsValid = age !== null && age >= 1;
 
   const handleFrequency = (value) => {
     setFrequency(value);
@@ -84,13 +94,22 @@ const Frequency = ({ route, navigation }) => {
       return;
     }
 
+    if (!dobIsValid) {
+      ReactNativeHapticFeedback.trigger("notificationWarning", hapticOptions);
+      Alert.alert(
+        "Date of birth needed",
+        date
+          ? "That date is too recent. Please pick your actual date of birth."
+          : "Please pick your date of birth before continuing."
+      );
+      return;
+    }
+
     try {
-      const userAge = calculateAge(date);
-      
       await updateDoc(doc(getFirestore(), "users", user.uid), {
         frequency: frequency,
         DOB: formatDate(date),
-        age: userAge,
+        age,
       });
       setSignUp(false);
       navigation.navigate("MainContainer");
@@ -127,15 +146,23 @@ const Frequency = ({ route, navigation }) => {
               }}
             >
               <Text
-                style={[styles.dateText, { textDecorationLine: "underline" }]}
+                style={[
+                  styles.dateText,
+                  { textDecorationLine: "underline" },
+                  !date && styles.datePlaceholder,
+                ]}
               >
-                {formatDate(date)}
+                {date
+                  ? formatDate(date)
+                  : Platform.OS === "ios"
+                    ? "Scroll to pick your birthday"
+                    : "Tap to pick your birthday"}
               </Text>
             </Pressable>
 
             {(Platform.OS === "ios" || showDatePicker) && (
               <DateTimePicker
-                value={date}
+                value={date ?? PICKER_START_DATE}
                 mode="date"
                 display={Platform.OS === "ios" ? "spinner" : "spinner"} // Use spinner for both iOS and Android
                 onChange={handleDateChange}
@@ -174,9 +201,11 @@ const Frequency = ({ route, navigation }) => {
         <Pressable
           style={({ pressed }) => [
             styles.continueButton,
-            pressed && styles.buttonPressed,
+            !dobIsValid && styles.continueButtonDisabled,
+            pressed && dobIsValid && styles.buttonPressed,
           ]}
           onPress={handleContinue}
+          accessibilityState={{ disabled: !dobIsValid }}
         >
           <Text style={styles.buttonText}>Continue</Text>
         </Pressable>
@@ -285,6 +314,12 @@ const useStyles = makeStyles((t) => ({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.2,
     shadowRadius: 4,
+  },
+  continueButtonDisabled: {
+    opacity: 0.45,
+  },
+  datePlaceholder: {
+    color: t.textMuted,
   },
   buttonPressed: {
     backgroundColor: "#115EBB",

@@ -17,6 +17,25 @@ import { callFunction } from "../../components/functionCalls";
 import ReactNativeHapticFeedback from "react-native-haptic-feedback";
 import { makeStyles, useTheme, GlassSurface, useTabBarInset, floatingBottom } from "../../theme";
 
+// Where the spinner opens before anyone touches it: a typical child-deacon age.
+const PICKER_START_DATE = new Date(new Date().getFullYear() - 10, 0, 1);
+
+// DOBs are stored as "MM-DD-YYYY" (some older ones as "MM-DD-YY"). `new Date()`
+// on that string is not reliable on Hermes, so pull the parts out explicitly.
+// Returns null for missing or unreadable values.
+const parseDob = (dob) => {
+  const match = typeof dob === "string" && dob.match(/^(\d{1,2})-(\d{1,2})-(\d{2}|\d{4})$/);
+  if (!match) return null;
+  let year = Number(match[3]);
+  if (match[3].length === 2) {
+    // Two-digit years: anything later than this year is last century.
+    const thisYear = new Date().getFullYear() % 100;
+    year += year > thisYear ? 1900 : 2000;
+  }
+  const parsed = new Date(year, Number(match[1]) - 1, Number(match[2]));
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+
 const ChildAge = ({ route }) => {
   const styles = useStyles();
   const t = useTheme();
@@ -24,7 +43,9 @@ const ChildAge = ({ route }) => {
   const { childData } = route.params;
   const user = getAuth().currentUser;
   const userId = user ? user.uid : null;
-  const [date, setDate] = useState(childData.DOB ? new Date(childData.DOB) : new Date());
+  // null until a birthday is picked, so skipping the spinner can't save "today"
+  // (age 0). An existing child opens on the DOB already stored.
+  const [date, setDate] = useState(() => parseDob(childData.DOB));
   const [showDatePicker, setShowDatePicker] = useState(false);
   const navigation = useNavigation();
 
@@ -55,14 +76,25 @@ const ChildAge = ({ route }) => {
       setShowDatePicker(false);
       return;
     }
-    const currentDate = selectedDate || date;
-    setDate(currentDate);
+    if (selectedDate) setDate(selectedDate);
     setShowDatePicker(false);
   };
+
+  const dobIsValid = date !== null && Number(calculateAge(date)) >= 1;
 
   const handleContinue = async () => {
     if (!userId) {
       Alert.alert("Error", "User not authenticated");
+      return;
+    }
+    if (!dobIsValid) {
+      ReactNativeHapticFeedback.trigger("notificationWarning", hapticOptions);
+      Alert.alert(
+        "Date of birth needed",
+        date
+          ? "That date is too recent. Please pick your child's actual date of birth."
+          : "Please pick your child's date of birth before continuing."
+      );
       return;
     }
 
@@ -129,15 +161,23 @@ const ChildAge = ({ route }) => {
                 }}
               >
                 <Text
-                  style={[styles.dateText, { textDecorationLine: "underline" }]}
+                  style={[
+                    styles.dateText,
+                    { textDecorationLine: "underline" },
+                    !date && styles.datePlaceholder,
+                  ]}
                 >
-                  {formatDate(date)}
+                  {date
+                    ? formatDate(date)
+                    : Platform.OS === "ios"
+                      ? "Scroll to pick their birthday"
+                      : "Tap to pick their birthday"}
                 </Text>
               </Pressable>
 
               {(Platform.OS === "ios" || showDatePicker) && (
                 <DateTimePicker
-                  value={date}
+                  value={date ?? PICKER_START_DATE}
                   mode="date"
                   display={Platform.OS === "ios" ? "spinner" : "spinner"}
                   onChange={handleDateChange}
@@ -153,7 +193,11 @@ const ChildAge = ({ route }) => {
         </View>
 
         <View style={[styles.continueLayout, { bottom: floatingBottom(20, tabBarInset) }]}>
-          <Pressable style={styles.continueButton} onPress={handleContinue}>
+          <Pressable
+            style={[styles.continueButton, !dobIsValid && styles.continueButtonDisabled]}
+            onPress={handleContinue}
+            accessibilityState={{ disabled: !dobIsValid }}
+          >
             <Text style={styles.buttonText}>Continue</Text>
           </Pressable>
         </View>
@@ -246,6 +290,12 @@ const useStyles = makeStyles((t) => ({
     justifyContent: "center",
     alignItems: "center",
     height: "100%",
+  },
+  continueButtonDisabled: {
+    opacity: 0.45,
+  },
+  datePlaceholder: {
+    color: t.textMuted,
   },
   buttonText: {
     fontSize: 17,

@@ -1549,7 +1549,7 @@ def sync_all_users(req: https_fn.Request) -> https_fn.Response:
             deacons_info[church_id].append({
                 "name": user_data["name"],
                 "uid": user_data["uid"],
-                "age": user_data.get("age", None) or calc_age(user_data.get("DOB")) if user_data.get("DOB") else 0,
+                "age": user_data.get("age", None) or (calc_age(user_data.get("DOB")) if user_data.get("DOB") else 0),
                 "experience": user_data.get("experience", 0),
                 "lastWeeksSince": user_data.get("lastWeeksSince", 0),
                 "rank": user_data.get("rank", None),
@@ -1575,7 +1575,7 @@ def sync_all_users(req: https_fn.Request) -> https_fn.Response:
                 deacons_info[church_id].append({
                     "name": child["name"],
                     "uid": child["uid"],
-                    "age": child.get("age", None) or calc_age(child.get("DOB")) if child.get("DOB") else 0,
+                    "age": child.get("age", None) or (calc_age(child.get("DOB")) if child.get("DOB") else 0),
                     "experience": child.get("experience", 0),
                     "lastWeeksSince": child.get("lastWeeksSince", 0),
                     "rank": child.get("rank", None),
