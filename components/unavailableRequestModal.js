@@ -31,6 +31,10 @@ import { LIST_PERF } from "../utils/listConfig";
 import { makeStyles, useTheme, GlassSurface } from "../theme";
 import { getDocsByIds } from "../utils/firestoreBatch";
 import { weeksBetween, longDateLabel } from "../utils/dateKeys";
+import { FitMeter } from "./ServerSelectionModal";
+import { buildFitContext, scoreCandidates } from "../utils/fitScore";
+import { fetchRecentAccepts } from "../utils/weekChanges";
+import { TourHost, useTourTarget } from "./SpotlightTour";
 
 const displayNames = {
   matins: "Matins Gospel",
@@ -109,7 +113,7 @@ const nextServeLabel = (selectedWeek, nextServeStr) => {
  * memoization at all, so each row redid the week arithmetic, colour interpolation
  * and label formatting on every render of the modal.
  */
-const ServerCandidateRow = React.memo(({ server, indicatorColor, displayText, secondaryInfo, onPress }) => {
+const ServerCandidateRow = React.memo(({ server, indicatorColor, displayText, secondaryInfo, fit, onPress }) => {
   const styles = useStyles();
   const t = useTheme();
   const labelColor = t.isDark
@@ -144,6 +148,7 @@ const ServerCandidateRow = React.memo(({ server, indicatorColor, displayText, se
             )}
           </View>
         </View>
+        <FitMeter fit={fit} />
       </View>
     </TouchableOpacity>
   );
@@ -191,6 +196,12 @@ const UnavailableRequestModal = ({
   const styles = useStyles();
   const t = useTheme();
   const user = getAuth().currentUser;
+  // What the Edit Schedule walkthrough points at when it opens a request.
+  const tourPeople = useTourTarget("request.people");
+  const tourSuggested = useTourTarget("request.suggested");
+  const tourAccept = useTourTarget("request.accept");
+  const tourChoose = useTourTarget("request.choose");
+  const tourLater = useTourTarget("request.later");
 
   // Which action's call is in flight — "accept", "choose" or "delete" — so the
   // spinner lands on the button that was tapped. It used to be one boolean, and
@@ -223,6 +234,63 @@ const UnavailableRequestModal = ({
       ? propNextServeData
       : localNextServeData;
   const selectedWeek = propSelectedWeek || week;
+
+  // What the fit meter scores against: the church roster (same entries the
+  // backend scores) and, for an altar slot, who else is on that altar.
+  const [fitContext, setFitContext] = useState(null);
+  const [altarOthers, setAltarOthers] = useState(null);
+  const roleKey = Array.isArray(role) ? role[0] : role;
+  const altarIndex = Array.isArray(role) ? role[1] : null;
+
+  useEffect(() => {
+    if (!visible || !churchId || !week) return undefined;
+    let live = true;
+    (async () => {
+      try {
+        const [churchSnap, weekSnap, accepts] = await Promise.all([
+          getDoc(doc(getFirestore(), "churches", churchId)),
+          roleKey === "altar"
+            ? getDoc(doc(getFirestore(), "churches", churchId, "schedule", week))
+            : Promise.resolve(null),
+          fetchRecentAccepts(churchId),
+        ]);
+        if (!live) return;
+        const church = churchSnap?.data() || {};
+        setFitContext(buildFitContext(church.deacons || [], church.scheduleWeights, church.reliableUids, accepts));
+        if (weekSnap?.exists) {
+          setAltarOthers(
+            (weekSnap.data()?.altar || [])
+              .filter((s, i) => i !== altarIndex && s?.uid && s.name !== "N/A")
+              .map((s) => s.uid)
+          );
+        }
+      } catch (err) {
+        console.warn("fit meter: could not load roster", err);
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [visible, churchId, week, roleKey, altarIndex]);
+
+  // Scored over the candidates plus the suggestion, so the suggestion's meter
+  // is relative to the same field it was picked from.
+  const fit = useMemo(() => {
+    if (!fitContext) return null;
+    const candidates = [...availableServers];
+    if (replacement?.uid && !candidates.some((c) => c.uid === replacement.uid)) {
+      candidates.push(replacement);
+    }
+    return scoreCandidates({
+      candidates,
+      role: roleKey,
+      ctx: fitContext,
+      selectedWeek,
+      lastServeData,
+      nextServeData,
+      altarOthers: roleKey === "altar" ? altarOthers || [] : null,
+    });
+  }, [fitContext, availableServers, replacement, roleKey, selectedWeek, lastServeData, nextServeData, altarOthers]);
 
   // Reset view mode when modal closes
   useEffect(() => {
@@ -485,21 +553,26 @@ const UnavailableRequestModal = ({
    * inside `renderServerItem` — a plain function recreated on every render — so
    * every mounted row redid all of it on every render of this modal.
    */
-  const serverRows = useMemo(
-    () =>
-      availableServers.map((server) => {
+  const serverRows = useMemo(() => {
+    const rows = availableServers.map((server) => {
         const weeksSinceLastServe = weeksBetween(lastServeData[server.uid], selectedWeek);
         return {
           server,
+          fit: fit?.[server.uid] || null,
           indicatorColor: getColorForWeeks(weeksSinceLastServe),
           displayText: getWeeksDisplayText(weeksSinceLastServe),
           secondaryInfo: nextServeData[server.uid]
             ? nextServeLabel(selectedWeek, nextServeData[server.uid])
             : null,
         };
-      }),
-    [availableServers, lastServeData, nextServeData, selectedWeek]
-  );
+      });
+    if (!fit) return rows;
+    // Best fit first; stable, so ties keep the alphabetical order.
+    return rows
+      .map((row, i) => ({ row, i }))
+      .sort((a, b) => (b.row.fit?.temp ?? -1) - (a.row.fit?.temp ?? -1) || a.i - b.i)
+      .map(({ row }) => row);
+  }, [availableServers, lastServeData, nextServeData, selectedWeek, fit]);
 
   const renderServerItem = useCallback(
     ({ item }) => (
@@ -508,6 +581,7 @@ const UnavailableRequestModal = ({
         indicatorColor={item.indicatorColor}
         displayText={item.displayText}
         secondaryInfo={item.secondaryInfo}
+        fit={item.fit}
         onPress={handleSelectReplacement}
       />
     ),
@@ -594,7 +668,7 @@ const UnavailableRequestModal = ({
           </Text>
         </View>
 
-        <View style={styles.profilesContainer}>
+        <View ref={tourPeople} collapsable={false} style={styles.profilesContainer}>
           <View style={styles.profileCard}>
             <TouchableOpacity
               onPress={() => openProfile(original?.uid)}
@@ -626,7 +700,7 @@ const UnavailableRequestModal = ({
             <View style={styles.arrowHead} />
           </View>
 
-          <View style={styles.profileCard}>
+          <View ref={tourSuggested} collapsable={false} style={styles.profileCard}>
             <TouchableOpacity
               onPress={() => openProfile(replacement?.uid)}
               style={styles.profileImageWrapper}
@@ -648,12 +722,22 @@ const UnavailableRequestModal = ({
               {replacement?.name?.split(" ")[0]}
             </Text>
             <Text style={styles.suggestedLabel}>Suggested</Text>
+            <FitMeter fit={replacement?.uid ? fit?.[replacement.uid] : null} centered />
           </View>
         </View>
+        {/* Set by find_replacement when the altar has nobody 16+ left and no
+            older server was free to suggest instead. */}
+        {replacement?.warning === "no_older_altar_server" && (
+          <Text style={styles.replacementWarning}>
+            No older server is on the altar this week, and none is free — this
+            suggestion is younger.
+          </Text>
+        )}
       </View>
 
       <View style={styles.actionsContainer}>
         <TouchableOpacity
+          ref={tourAccept}
           style={[
             styles.actionButton,
             styles.acceptButton,
@@ -674,6 +758,7 @@ const UnavailableRequestModal = ({
         {/* Openable while the roster is still in flight — the list itself
             shows skeleton rows until the servers land. */}
         <TouchableOpacity
+          ref={tourChoose}
           style={[
             styles.actionButton,
             styles.chooseButton,
@@ -698,6 +783,8 @@ const UnavailableRequestModal = ({
           )}
         </TouchableOpacity>
 
+        {/* Skip and Delete together, as the walkthrough's "later" target. */}
+        <View ref={tourLater} collapsable={false} style={styles.laterGroup}>
         <View style={styles.skipButtonsContainer}>
           <TouchableOpacity
             style={[
@@ -741,6 +828,7 @@ const UnavailableRequestModal = ({
             <Text style={styles.deleteButtonText}>Delete Request</Text>
           )}
         </TouchableOpacity>
+        </View>
       </View>
     </GlassSurface>
   );
@@ -764,6 +852,8 @@ const UnavailableRequestModal = ({
             {viewMode === 'main' ? renderMainView() : renderServerSelectView()}
           </View>
         </View>
+        {/* The Edit Schedule walkthrough draws here while it explains requests. */}
+        <TourHost scene="request" />
       </Modal>
 
       <IndividualProfile
@@ -974,11 +1064,20 @@ const useStyles = makeStyles((t) => ({
     borderLeftColor: t.surfaceHighest,
     marginLeft: -1,
   },
+  replacementWarning: {
+    color: t.warningText,
+    fontSize: 12,
+    textAlign: "center",
+    marginTop: 12,
+    marginHorizontal: 20,
+  },
   actionsContainer: {
     padding: 20,
     paddingTop: 8,
     gap: 10,
   },
+  // Same spacing actionsContainer gives its children.
+  laterGroup: { gap: 10 },
   actionButton: {
     paddingVertical: 15,
     borderRadius: 12,

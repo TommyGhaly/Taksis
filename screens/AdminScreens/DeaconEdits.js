@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from "react";
+import { useNavigation } from "@react-navigation/native";
 import {
   View,
   Text,
@@ -41,6 +42,11 @@ import ReactNativeHapticFeedback from "react-native-haptic-feedback";
 import Slider from "@react-native-community/slider";
 import IndividualProfile from "../../components/individualProfile";
 import AlphabetIndexBar from "../../components/AlphabetIndexBar";
+import SpotlightTour, { TourHelpButton, useFirstVisitTour } from "../../components/SpotlightTour";
+import UnavailableAlertsBell from "../../components/UnavailableAlertsBell";
+
+const TOUR_TARGETS = ["row", "search", "letters", "sync", "attendance", "pills", "sliders", "rank", "reliable", "save", "help"];
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 import DeaconSyncModal from "../../components/DeaconSyncModal";
 import Avatar from "../../components/Avatar";
 import SkeletonScreen from "../../components/Skeleton";
@@ -200,7 +206,7 @@ const auditDeaconRow = makeRowHeightAudit("DeaconRow", DEACON_ROW_H, 12 * scale)
 const auditAttendanceCard = makeRowHeightAudit("AttendanceCard", ATT_CARD_H, 8);
 
 // ─── Attendance card ──────────────────────────────────────────────────────────
-const AttendanceCard = React.memo(({ deacon, reliable, onPillPress, onProfilePress }) => {
+const AttendanceCard = React.memo(({ deacon, reliable, onPillPress, onProfilePress, tourRefs }) => {
   const aStyles = useAStyles();
   const t = useTheme();
   const [tempExp, setTempExp] = useState(deacon.experience ?? 0);
@@ -386,7 +392,7 @@ const AttendanceCard = React.memo(({ deacon, reliable, onPillPress, onProfilePre
           >
             <Text style={aStyles.name} numberOfLines={1}>{deacon.name || "Unknown"}</Text>
           </TouchableOpacity>
-          <View style={aStyles.pillRow}>
+          <View ref={tourRefs?.pills} collapsable={false} style={aStyles.pillRow}>
             <TouchableOpacity
               style={[aStyles.pill, { backgroundColor: unavailTheme.bg, borderColor: unavailTheme.border }]}
               onPress={() => onPillPress("unavailable", deacon)}
@@ -413,6 +419,7 @@ const AttendanceCard = React.memo(({ deacon, reliable, onPillPress, onProfilePre
 
       {/* Sliders */}
       <View style={aStyles.sliderBlock}>
+        <View ref={tourRefs?.sliders} collapsable={false}>
         <View style={aStyles.sliderRow}>
           <Text style={aStyles.sliderLabel}>Experience</Text>
           <Text style={aStyles.sliderValue}>{formatNumber(tempExp)}</Text>
@@ -443,8 +450,10 @@ const AttendanceCard = React.memo(({ deacon, reliable, onPillPress, onProfilePre
           maximumTrackTintColor={t.surfaceHighest}
           style={aStyles.slider}
         />
+        </View>
         <View style={aStyles.controlsRow}>
           <TouchableOpacity
+            ref={tourRefs?.rank}
             style={aStyles.rankChip}
             onPress={pickRank}
             activeOpacity={0.75}
@@ -456,7 +465,7 @@ const AttendanceCard = React.memo(({ deacon, reliable, onPillPress, onProfilePre
             </Text>
             <Ionicons name="chevron-down" size={12} color={t.textTertiary} />
           </TouchableOpacity>
-          <View style={aStyles.reliableRow}>
+          <View ref={tourRefs?.reliable} collapsable={false} style={aStyles.reliableRow}>
             <Text style={aStyles.reliableLabel}>Reliable</Text>
             <Switch
               value={!!reliable}
@@ -469,6 +478,7 @@ const AttendanceCard = React.memo(({ deacon, reliable, onPillPress, onProfilePre
         </View>
         <Animated.View style={{ transform: [{ scale: pulseAnim }] }}>
           <TouchableOpacity
+            ref={tourRefs?.save}
             style={[aStyles.saveBtn, saving && { opacity: 0.5 }]}
             onPress={handleSave}
             disabled={saving}
@@ -647,11 +657,11 @@ PillModal.displayName = "PillModal";
  * unrelated state change re-rendered every mounted cell — with a 48px avatar in
  * each one, that showed up as a stutter mid-scroll.
  */
-const DeaconRow = React.memo(({ item, onPress }) => {
+const DeaconRow = React.memo(({ item, onPress, tourRef }) => {
   const styles = useStyles();
   const t = useTheme();
   return (
-  <TouchableOpacity style={styles.deaconItem} onPress={() => onPress(item)} activeOpacity={0.7} onLayout={auditDeaconRow}>
+  <TouchableOpacity ref={tourRef} style={styles.deaconItem} onPress={() => onPress(item)} activeOpacity={0.7} onLayout={auditDeaconRow}>
     <View style={styles.deaconImageContainer}>
       <Avatar
         uid={item.uid}
@@ -1139,6 +1149,128 @@ const DeaconEdits = () => {
     []
   );
 
+  // ── Walkthrough ──────────────────────────────────────────────────────────
+  const navigation = useNavigation();
+  const tourRefs = useRef(Object.fromEntries(TOUR_TARGETS.map((k) => [k, React.createRef()]))).current;
+  const tour = useFirstVisitTour(
+    "tour:editDeacons:v1",
+    ready && !isLoadingDeacons && activeSections.length > 0
+  );
+  // The first row is the one the tour points at, whichever mode is showing.
+  const tourFirstUid = activeSections[0]?.data?.[0]?.uid;
+  // Attendance mode as it was before the tour switched it on.
+  const modeBeforeTour = useRef(null);
+
+  useLayoutEffect(() => {
+    navigation.setOptions({
+      headerRight: () => (
+        <View style={styles.navHeaderButtons}>
+          <TourHelpButton ref={tourRefs.help} onPress={tour.start} />
+          <UnavailableAlertsBell />
+        </View>
+      ),
+    });
+  }, [navigation, tour.start, tourRefs, styles]);
+
+  const listToTop = useCallback(async () => {
+    try {
+      sectionListRef.current?.scrollToLocation({ sectionIndex: 0, itemIndex: 0, viewOffset: 0, animated: true });
+    } catch {}
+  }, []);
+
+  const setModeForTour = useCallback(
+    (on) => async () => {
+      if (modeBeforeTour.current === null) modeBeforeTour.current = attendanceMode;
+      setAttendanceMode(on);
+      await listToTop();
+      // Attendance cards load their counts after the switch.
+      await pause(on ? 700 : 300);
+    },
+    [attendanceMode, listToTop]
+  );
+
+  const tourSteps = useMemo(
+    () => [
+      {
+        title: "Welcome to Edit Deacons",
+        body: "Every deacon and child server in your church, A to Z. This tour shows how to manage them. You can replay it any time with the ? button.",
+        before: setModeForTour(false),
+      },
+      {
+        target: tourRefs.row,
+        radius: 14,
+        title: "Edit a profile",
+        body: "Tap anyone to open their profile and change details like age, phone, rank and experience.",
+      },
+      {
+        target: tourRefs.search,
+        radius: 10,
+        title: "Find someone fast",
+        body: "Search by name. The list filters as you type.",
+      },
+      {
+        target: tourRefs.letters,
+        radius: 8,
+        title: "Jump by letter",
+        body: "Tap or drag along the letters to jump straight to that part of the list.",
+      },
+      {
+        target: tourRefs.sync,
+        radius: 10,
+        title: "Sync",
+        body: "Checks every deacon account and child profile against the roster and the upcoming schedules, and fixes anyone missing or out of date. Run it after adding new deacons or if someone isn't showing up.",
+      },
+      {
+        target: tourRefs.attendance,
+        radius: 10,
+        title: "Attendance mode",
+        body: "Switches the list to an attendance view for the last 12 weeks, where you can also tune how each person is scheduled. Let's turn it on.",
+      },
+      {
+        target: tourRefs.pills,
+        radius: 20,
+        title: "Unavailable and switched",
+        body: "How many times they marked themselves unavailable in the last 12 weeks, and how many times an admin switched them off a schedule. Tap a pill to see the dates.",
+        before: setModeForTour(true),
+      },
+      {
+        target: tourRefs.sliders,
+        radius: 8,
+        title: "Experience and frequency",
+        body: "Experience is how seasoned they are; it matters most for Gospel, Water and Wine. Frequency is how often they're scheduled: higher means more often. Nothing changes until you tap Save.",
+      },
+      {
+        target: tourRefs.rank,
+        radius: 13,
+        title: "Rank",
+        body: "Chanter, Reader, Subdeacon or Deacon. Rank decides who can read what: chanters aren't given the Epistles, Praxis or Gospel.",
+      },
+      {
+        target: tourRefs.reliable,
+        radius: 10,
+        title: "Reliable",
+        body: "Turn this on for people you can count on to step in. Replacement suggestions draw from reliable people first.",
+      },
+      {
+        target: tourRefs.save,
+        radius: 8,
+        title: "Save",
+        body: "Saves the sliders. A frequency change also applies to the rest of their family.",
+      },
+      {
+        target: tourRefs.help,
+        radius: 20,
+        title: "That's it",
+        body: "Tap ? any time to replay this tour.",
+        cleanup: async () => {
+          if (modeBeforeTour.current !== null) setAttendanceMode(modeBeforeTour.current);
+          modeBeforeTour.current = null;
+        },
+      },
+    ],
+    [tourRefs, setModeForTour]
+  );
+
   const openPillModal = useCallback(
     (type, deacon) => setPillModal({ visible: true, type, deacon }),
     []
@@ -1152,11 +1284,16 @@ const DeaconEdits = () => {
           reliable={reliableUids.has(item.uid)}
           onPillPress={openPillModal}
           onProfilePress={openEditModal}
+          tourRefs={item.uid === tourFirstUid ? tourRefs : undefined}
         />
       ) : (
-        <DeaconRow item={item} onPress={openEditModal} />
+        <DeaconRow
+          item={item}
+          onPress={openEditModal}
+          tourRef={item.uid === tourFirstUid ? tourRefs.row : undefined}
+        />
       ),
-    [attendanceMode, openPillModal, openEditModal, reliableUids]
+    [attendanceMode, openPillModal, openEditModal, reliableUids, tourFirstUid, tourRefs]
   );
 
   const keyExtractor = useCallback((item) => item.uid, []);
@@ -1205,6 +1342,7 @@ const DeaconEdits = () => {
         <Text style={styles.pageTitle}>Deacons</Text>
         <View style={styles.headerButtons}>
           <TouchableOpacity
+            ref={tourRefs.attendance}
             style={[styles.headerBtn, attendanceMode && styles.headerBtnActive]}
             onPress={() => {
               ReactNativeHapticFeedback.trigger("impactLight", hapticOptions);
@@ -1222,6 +1360,7 @@ const DeaconEdits = () => {
             </Text>
           </TouchableOpacity>
           <TouchableOpacity
+            ref={tourRefs.sync}
             style={styles.headerBtn}
             onPress={() => setSyncModalVisible(true)}
             activeOpacity={0.7}
@@ -1288,7 +1427,7 @@ const DeaconEdits = () => {
           />
           {/* Gated on the deferred value so the bar and the list change together. */}
           {!search.active && (
-            <View style={{ position: "absolute", top: 100 * scale, right: 0, width: 30 }}>
+            <View ref={tourRefs.letters} collapsable={false} style={{ position: "absolute", top: 100 * scale, right: 0, width: 30 }}>
               <AlphabetIndexBar
                 onLetterChange={scrollToSection}
                 availableLetters={availableLetters}
@@ -1306,7 +1445,7 @@ const DeaconEdits = () => {
         {(() => {
           const inner = (
             <View style={styles.floatingInner}>
-              <View style={styles.searchContainer}>
+              <View ref={tourRefs.search} collapsable={false} style={styles.searchContainer}>
                 <Ionicons name="search" size={16} color={t.textSecondary} style={styles.searchIcon} />
                 <TextInput
                   ref={searchInputRef}
@@ -1333,6 +1472,8 @@ const DeaconEdits = () => {
           );
         })()}
       </Animated.View>
+
+      <SpotlightTour visible={tour.visible} steps={tourSteps} onClose={tour.close} />
 
       {/* Standard edit modal */}
       {selectedDeacon && (
@@ -1399,6 +1540,7 @@ const useAStyles = makeStyles((t) => ({
   },
   pillRow: {
     flexDirection: "row",
+    alignSelf: "flex-start", // hug the pills, so the tour's cutout does too
     gap: 6,
   },
   pill: {
@@ -1592,6 +1734,8 @@ const useStyles = makeStyles((t) => ({
   },
   pageTitle: { fontSize: 28, fontWeight: "700", color: t.text },
   headerButtons: { flexDirection: "row", gap: 8 },
+  // The navigation header's right side: "?" next to the bell.
+  navHeaderButtons: { flexDirection: "row", alignItems: "center" },
   headerBtn: {
     flexDirection: "row",
     alignItems: "center",

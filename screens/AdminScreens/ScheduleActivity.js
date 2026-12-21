@@ -34,6 +34,8 @@ import {
   normalise,
   foldFollowOns,
   withFollowOns,
+  CATEGORIES,
+  categoryOf,
 } from '../../components/ScheduleAuditModal';
 
 // Same roles as DatabaseManager's palette, resolved from the active theme.
@@ -71,34 +73,6 @@ const RANGES = [
   { key: '90d', label: '90D', days: 90, bucketDays: 7 },
   { key: 'all', label: 'All', days: null, bucketDays: 7 },
 ];
-
-// What each stat tile and filter chip counts. Admin edits are judged by action,
-// not actor.kind, so an edit made before someone's admin flag was set still counts.
-const CATEGORIES = {
-  admin: {
-    label: 'Admin edits',
-    icon: 'construct',
-    actions: ['switch_server', 'remove_server', 'add_server', 'set_altar_default', 'approve_replacement', 'rebalance', 'reminder_sent'],
-  },
-  availability: {
-    label: 'Availability answers',
-    icon: 'chatbubble-ellipses',
-    actions: ['availability_response'],
-  },
-  unavailable: {
-    label: 'Unavailable',
-    icon: 'close-circle',
-    actions: ['marked_unavailable', 'left_schedules'],
-  },
-  automatic: {
-    label: 'Automatic',
-    icon: 'sync',
-    actions: ['generated', 'schedule_created', 'schedule_archived'],
-  },
-};
-
-const categoryOf = (action) =>
-  Object.keys(CATEGORIES).find((k) => CATEGORIES[k].actions.includes(action)) || 'other';
 
 const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 

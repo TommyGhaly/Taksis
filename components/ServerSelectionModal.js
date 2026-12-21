@@ -11,6 +11,7 @@ import Avatar from "./Avatar";
 import { makeStyles, useTheme, GlassSurface } from "../theme";
 import { LIST_PERF } from "../utils/listConfig";
 import { weeksBetween } from "../utils/dateKeys";
+import { tempColor } from "../utils/fitScore";
 
 // ===== Date Utility Functions =====
 //
@@ -69,7 +70,39 @@ const getWeeksDisplayText = (weeks) => {
  * for every mounted row on every render — including every keystroke in the search
  * box directly above it.
  */
-const ServerRow = React.memo(({ server, indicatorColor, displayText, secondaryInfo, onPress }) => {
+/**
+ * How good a pick this person is for the slot (utils/fitScore.js): a short
+ * thermometer, red to green, with the reason underneath.
+ */
+export const FitMeter = React.memo(({ fit, centered = false }) => {
+  const styles = useStyles();
+  const t = useTheme();
+  if (!fit || fit.temp === null || fit.temp === undefined) return null;
+  const color = tempColor(fit.temp);
+  const textColor = t.isDark ? color : LIGHT_MODE_TEXT[color] ?? color;
+  return (
+    <View
+      style={[styles.fitContainer, centered && styles.fitCentered]}
+      accessible
+      accessibilityLabel={`Fit: ${fit.label}`}
+    >
+      <View style={styles.fitTrack}>
+        <View
+          style={[
+            styles.fitFill,
+            { width: `${Math.round(Math.max(0.08, Math.min(1, fit.temp)) * 100)}%`, backgroundColor: color },
+          ]}
+        />
+      </View>
+      <Text style={[styles.fitLabel, centered && styles.fitLabelCentered, { color: textColor }]} numberOfLines={2}>
+        {fit.label}
+      </Text>
+    </View>
+  );
+});
+FitMeter.displayName = "FitMeter";
+
+const ServerRow = React.memo(({ server, indicatorColor, displayText, secondaryInfo, fit, onPress }) => {
   const styles = useStyles();
   const t = useTheme();
   const labelColor = t.isDark
@@ -104,6 +137,7 @@ const ServerRow = React.memo(({ server, indicatorColor, displayText, secondaryIn
             )}
           </View>
         </View>
+        <FitMeter fit={fit} />
       </View>
     </TouchableOpacity>
   );
@@ -138,6 +172,9 @@ const ServerSelectionModal = ({
   selectedWeek,
   title = "Select Server",
   showNextServe = false,
+  // uid -> { temp, label } from utils/fitScore. When given, each row gets a
+  // fit meter and the list is ordered best fit first.
+  fit = null,
 }) => {
   const styles = useStyles();
   const t = useTheme();
@@ -158,10 +195,11 @@ const ServerSelectionModal = ({
       ? servers.filter((s) => s.name?.toLowerCase().includes(q))
       : servers;
 
-    return filtered.map((server) => {
+    const mapped = filtered.map((server) => {
       const weeksSinceLastServe = weeksBetween(lastServeData[server.uid], selectedWeek);
       return {
         server,
+        fit: fit?.[server.uid] || null,
         indicatorColor: getColorForWeeks(weeksSinceLastServe),
         displayText: getWeeksDisplayText(weeksSinceLastServe),
         secondaryInfo:
@@ -170,7 +208,18 @@ const ServerSelectionModal = ({
             : null,
       };
     });
-  }, [query, servers, lastServeData, nextServeData, selectedWeek, showNextServe]);
+    if (!fit) return mapped;
+    // Stable: equal temperatures keep the incoming (alphabetical) order, and
+    // anyone the meter can't score goes last.
+    return mapped
+      .map((row, i) => ({ row, i }))
+      .sort((a, b) => {
+        const ta = a.row.fit?.temp ?? -1;
+        const tb = b.row.fit?.temp ?? -1;
+        return tb - ta || a.i - b.i;
+      })
+      .map(({ row }) => row);
+  }, [query, servers, lastServeData, nextServeData, selectedWeek, showNextServe, fit]);
 
   const renderItem = useCallback(
     ({ item }) => (
@@ -179,6 +228,7 @@ const ServerSelectionModal = ({
         indicatorColor={item.indicatorColor}
         displayText={item.displayText}
         secondaryInfo={item.secondaryInfo}
+        fit={item.fit}
         onPress={onSelect}
       />
     ),
@@ -390,6 +440,30 @@ const useStyles = makeStyles((t) => ({
     marginTop: 1,
     color: t.textTertiary,
     fontWeight: "400",
+  },
+  fitContainer: {
+    width: 104,
+    marginLeft: 10,
+    alignItems: "flex-end",
+  },
+  fitCentered: { marginLeft: 0, alignItems: "center", marginTop: 6 },
+  fitLabelCentered: { textAlign: "center" },
+  fitTrack: {
+    width: 64,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: t.fill,
+    overflow: "hidden",
+  },
+  fitFill: {
+    height: 6,
+    borderRadius: 3,
+  },
+  fitLabel: {
+    fontSize: 11,
+    fontWeight: "600",
+    marginTop: 4,
+    textAlign: "right",
   },
   separator: {
     height: 1,

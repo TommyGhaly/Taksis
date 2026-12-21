@@ -1,15 +1,20 @@
 import React, { createContext, useContext } from "react";
 import { View, Text, TouchableOpacity } from "react-native";
 import { makeStyles, useTheme, HeaderGlassButton } from "../theme";
+import { useTourTarget } from "./SpotlightTour";
 import IconMCI from "react-native-vector-icons/MaterialCommunityIcons";
 
 // Open "I can't make it" requests for an admin's church. The count is the
 // church's unavailable queue, so it only drops once an admin (any admin)
 // assigns a replacement - skipping in the modal does not clear it.
-export const UnavailableAlertsContext = createContext({ count: 0, open: null });
+export const UnavailableAlertsContext = createContext({ count: 0, open: null, close: null });
 
-const UnavailableAlertsBell = () => {
+// `tourName` registers the button as a SpotlightTour target, so a screen's
+// walkthrough can point at it. Each screen passes its own name: inactive
+// screens keep their headers mounted.
+const UnavailableAlertsBell = ({ tourName } = {}) => {
   const { count, open } = useContext(UnavailableAlertsContext);
+  const tourRef = useTourTarget(tourName);
   const styles = useStyles();
   const theme = useTheme();
   if (!open) return null; // not an admin
@@ -27,13 +32,15 @@ const UnavailableAlertsBell = () => {
           : `${count} unavailable deacon${count === 1 ? "" : "s"} need a replacement`
       }
     >
-      <HeaderGlassButton>
-        <IconMCI
-          name={count > 0 ? "bell-badge-outline" : "bell-outline"}
-          size={24}
-          color={count > 0 ? theme.text : theme.textTertiary}
-        />
-      </HeaderGlassButton>
+      <View ref={tourRef} collapsable={false}>
+        <HeaderGlassButton>
+          <IconMCI
+            name={count > 0 ? "bell-badge-outline" : "bell-outline"}
+            size={24}
+            color={count > 0 ? theme.text : theme.textTertiary}
+          />
+        </HeaderGlassButton>
+      </View>
       {count > 0 && (
         <View style={styles.badge}>
           <Text style={styles.badgeText}>{label}</Text>

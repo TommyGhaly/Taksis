@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useContext } from "react";
+import { useNavigation } from "@react-navigation/native";
 import {
   View,
   Text,
@@ -33,7 +34,15 @@ import IndividualProfile from "../../components/individualProfile";
 import SkeletonScreen from "../../components/Skeleton";
 import { useAfterInteractions } from "../../hooks/useAfterInteractions";
 import ServerSelectionModal from "../../components/ServerSelectionModal";
-import ScheduleAuditModal from "../../components/ScheduleAuditModal";
+import ScheduleAuditModal, { AUDIT_COLLECTION, normalise as normaliseAudit } from "../../components/ScheduleAuditModal";
+import SlotChangeBadge from "../../components/SlotChangeBadge";
+import { useWeekAudit, useSlotProvenance, fetchRecentAccepts } from "../../utils/weekChanges";
+import { buildFitContext, scoreCandidates } from "../../utils/fitScore";
+import SpotlightTour, { TourHelpButton, scrollIntoView, useFirstVisitTour } from "../../components/SpotlightTour";
+import UnavailableAlertsBell, { UnavailableAlertsContext } from "../../components/UnavailableAlertsBell";
+
+const TOUR_TARGETS = ["week", "history", "reader", "notify", "changed", "altarCount", "remove", "add", "help"];
+const TOUR_BELL = "editSchedule.bell";
 import * as avatarCache from "../../utils/avatarCache";
 import { LIST_PERF } from "../../utils/listConfig";
 import { longDateLabelWithYear, parseDateKey } from "../../utils/dateKeys";
@@ -223,6 +232,17 @@ const EditSchedule = () => {
   const [profileModalVisible, setProfileModalVisible] = useState(false);
   const [selectedUserId, setSelectedUserId] = useState(null);
   const [altarServersCount, setAltarServersCount] = useState(0);
+  // The church roster as the backend scores it, for the fit meter.
+  const [churchData, setChurchData] = useState(null);
+  // uid -> accepted replacement suggestions lately; refreshed when a picker opens.
+  const [recentAccepts, setRecentAccepts] = useState({});
+  const fitContext = useMemo(
+    () =>
+      churchData
+        ? buildFitContext(churchData.deacons || [], churchData.scheduleWeights, churchData.reliableUids, recentAccepts)
+        : null,
+    [churchData, recentAccepts]
+  );
   const [showInfoModal, setShowInfoModal] = useState(false);
   // One chunked listener for the whole roster instead of one per servant.
   const {
@@ -258,6 +278,48 @@ const EditSchedule = () => {
   const isBusy = pendingAction !== null;
   const weekRef = () => doc(getFirestore(), "churches", churchId, "schedule", week);
 
+  // Who in this week was changed from the generated schedule, and how.
+  const auditEntries = useWeekAudit(churchId, selectedWeek, normaliseAudit, AUDIT_COLLECTION);
+  const changedSlots = useSlotProvenance(auditEntries, currentReaders, altarServers);
+
+  const pickerOpen = readerDropdownIndex !== null || serverDropdownIndex !== null;
+  useEffect(() => {
+    if (!pickerOpen || !churchId) return undefined;
+    let live = true;
+    fetchRecentAccepts(churchId).then((counts) => live && setRecentAccepts(counts));
+    return () => {
+      live = false;
+    };
+  }, [pickerOpen, churchId]);
+
+  // Fit meter for whichever picker is open. Only computed while one is.
+  const readerFit = useMemo(() => {
+    if (readerDropdownIndex === null || !fitContext) return null;
+    return scoreCandidates({
+      candidates: availableServers,
+      role: readings[readerDropdownIndex],
+      ctx: fitContext,
+      selectedWeek,
+      lastServeData,
+      nextServeData,
+    });
+  }, [readerDropdownIndex, fitContext, availableServers, selectedWeek, lastServeData, nextServeData]);
+
+  const serverFit = useMemo(() => {
+    if (serverDropdownIndex === null || !fitContext) return null;
+    return scoreCandidates({
+      candidates: availableServers,
+      role: "altar",
+      ctx: fitContext,
+      selectedWeek,
+      lastServeData,
+      nextServeData,
+      altarOthers: altarServers
+        .filter((s, i) => i !== serverDropdownIndex && s?.uid && s.name !== "N/A")
+        .map((s) => s.uid),
+    });
+  }, [serverDropdownIndex, fitContext, availableServers, altarServers, selectedWeek, lastServeData, nextServeData]);
+
   // Notification state
   const [notifyVisible, setNotifyVisible] = useState(false);
   const [notifyTokens, setNotifyTokens] = useState([]);
@@ -268,6 +330,205 @@ const EditSchedule = () => {
   const [auditVisible, setAuditVisible] = useState(false);
   const [deaconTokens, setDeaconTokens] = useState({});
   const [deaconIsChild, setDeaconIsChild] = useState({});
+
+  // ── Walkthrough ──────────────────────────────────────────────────────────
+  const navigation = useNavigation();
+  const tourRefs = useRef(Object.fromEntries(TOUR_TARGETS.map((k) => [k, React.createRef()]))).current;
+  const tour = useFirstVisitTour("tour:editSchedule:v1", ready && weeksLoaded && !!week);
+
+  // The bell and "?" share the header's right side on this screen, so both
+  // can be lit by the tour.
+  useLayoutEffect(() => {
+    navigation.setOptions({
+      headerRight: () => (
+        <View style={styles.headerButtons}>
+          <TourHelpButton ref={tourRefs.help} onPress={tour.start} />
+          <UnavailableAlertsBell tourName={TOUR_BELL} />
+        </View>
+      ),
+    });
+  }, [navigation, tour.start, tourRefs, styles]);
+
+  // Which rows the tour points at: the first reader with a notify bell, and
+  // the first changed slot, if this week has any.
+  const tourNotifyIndex = readings.findIndex(
+    (r) => currentReaders[r]?.uid && deaconTokens[currentReaders[r].uid]
+  );
+  const tourChangedKey =
+    readings.find((r) => changedSlots[r]) ||
+    altarServers.map((s) => s?.uid && `altar:${s.uid}`).find((k) => k && changedSlots[k]) ||
+    null;
+
+  // The tour opens Schedule History and a pending request to explain them,
+  // when there is something in them to show.
+  const alerts = useContext(UnavailableAlertsContext);
+  const hasHistory = auditEntries.length > 0;
+  const hasRequests = (alerts.count || 0) > 0 && !!alerts.open;
+  const tourScenes = useMemo(
+    () => ({
+      history: { open: () => setAuditVisible(true), close: () => setAuditVisible(false) },
+      request: { open: () => alerts.open?.(), close: () => alerts.close?.() },
+    }),
+    [alerts]
+  );
+
+  const toTop = useCallback(async () => {
+    scrollViewRef.current?.scrollTo({ y: 0, animated: true });
+  }, []);
+
+  const tourSteps = useMemo(
+    () => [
+      {
+        title: "Welcome to Edit Schedule",
+        body: "This is where you build each Sunday's lineup of readers and altar servers. This quick tour shows how it works. You can replay it any time with the ? button.",
+        before: toTop,
+      },
+      {
+        target: tourRefs.week,
+        radius: 14,
+        title: "Pick a week",
+        body: "Switch between the next five Sundays. \"View previous weeks\" opens past weeks from the archive, read-only.",
+      },
+      {
+        target: tourRefs.history,
+        radius: 14,
+        title: "Schedule history",
+        body: hasHistory
+          ? "Everything that changed this week, from swaps to who said they can't come. Let's open it."
+          : "Everything that changed this week, from swaps to who said they can't come. Nothing has changed this week yet.",
+      },
+      ...(hasHistory
+        ? [
+            {
+              scene: "history",
+              target: "history.segment",
+              radius: 10,
+              title: "This week or all weeks",
+              body: "Start with the week you're editing, or switch to every week's changes at once.",
+            },
+            {
+              scene: "history",
+              target: "history.group",
+              radius: 10,
+              title: "Grouped by kind",
+              body: "Blue is admin edits, red is people who can't come, green is availability answers and gray is automatic. Tap a heading to fold that group away.",
+            },
+            {
+              scene: "history",
+              target: "history.card",
+              radius: 16,
+              title: "Each change",
+              body: "What happened, who did it and when. Swaps show the person taken off (faded) and who replaced them. Tap a card to see exactly what changed.",
+            },
+          ]
+        : []),
+      {
+        target: tourRefs.reader,
+        radius: 10,
+        title: "Swap a reader",
+        body: "Tap a name to pick someone else. The list is sorted best fit first: the bar on the right runs from green (great choice) to red (poor choice), weighing age, rank, time since they last served, reliability, whether they're due for this role, and how often they've stepped in lately.",
+        before: toTop,
+      },
+      ...(tourNotifyIndex >= 0
+        ? [
+            {
+              target: tourRefs.notify,
+              radius: 12,
+              title: "Send a reminder",
+              body: "Send this server (or their parent) a notification about this week.",
+            },
+          ]
+        : []),
+      {
+        target: tourChangedKey ? tourRefs.changed : null,
+        radius: 6,
+        title: "See what changed",
+        body: tourChangedKey
+          ? "A strip like this marks anyone who wasn't in that slot when the week was generated: who they replaced, who made the change and when. Tap Details for the full story."
+          : "When someone is swapped in, a strip appears at the bottom of their row saying who they replaced, who made the change and when. Tap it for the full story.",
+        before: tourChangedKey ? scrollIntoView(scrollViewRef, tourRefs.changed, 260) : undefined,
+      },
+      {
+        target: tourRefs.altarCount,
+        title: "Standard altar size",
+        body: "− and + change how many altar servers every week gets by default.",
+        before: scrollIntoView(scrollViewRef, tourRefs.altarCount, 160),
+      },
+      ...(altarServers.length
+        ? [
+            {
+              target: tourRefs.remove,
+              radius: 12,
+              title: "Remove for this week",
+              body: "Takes this server off the altar for this week only. They go back into the pool of available servers.",
+              before: scrollIntoView(scrollViewRef, tourRefs.remove, 220),
+            },
+          ]
+        : []),
+      {
+        target: tourRefs.add,
+        radius: 14,
+        title: "Add a server this week",
+        body: "Adds one more altar server to this week only, without changing the standard size.",
+      },
+      {
+        target: TOUR_BELL,
+        radius: 20,
+        title: "Replacement requests",
+        body: hasRequests
+          ? `When someone can't make it, the bell shows a request. There ${alerts.count === 1 ? "is 1" : `are ${alerts.count}`} waiting now. Let's look at one; nothing will change.`
+          : "When someone can't make it, the bell lights up with a request and a suggested replacement. There are none right now.",
+        before: toTop,
+      },
+      ...(hasRequests
+        ? [
+            {
+              scene: "request",
+              target: "request.people",
+              radius: 16,
+              title: "Who can't come",
+              body: "The person who can't make it, and the replacement the app suggests for their slot.",
+            },
+            {
+              scene: "request",
+              target: "request.suggested",
+              radius: 16,
+              title: "How good a pick",
+              body: "The bar under the suggestion is the same fit meter as the pickers: green is a great choice, red a poor one. It accounts for age, rest since they last served, reliability and how often they've stepped in lately.",
+            },
+            {
+              scene: "request",
+              target: "request.accept",
+              radius: 12,
+              title: "Accept",
+              body: "Puts the suggested person in the slot and tells them.",
+            },
+            {
+              scene: "request",
+              target: "request.choose",
+              radius: 12,
+              title: "Choose someone else",
+              body: "Opens everyone available, best fit first, if you'd rather pick yourself.",
+            },
+            {
+              scene: "request",
+              target: "request.later",
+              radius: 12,
+              title: "Skip or delete",
+              body: "Skip leaves the request for later. Delete Request removes it if it's no longer needed.",
+            },
+          ]
+        : []),
+      {
+        target: tourRefs.help,
+        radius: 20,
+        title: "That's it",
+        body: "Tap ? any time to replay this tour.",
+      },
+    ],
+    [tourRefs, toTop, tourNotifyIndex, tourChangedKey, altarServers.length, hasHistory, hasRequests, alerts.count]
+  );
+
 
   useEffect(() => {
     const unsub = onSnapshot(
@@ -292,7 +553,11 @@ const EditSchedule = () => {
     const unsub = onSnapshot(
       doc(getFirestore(), "churches", churchId),
       (doc) => {
-        if (doc.exists) setAltarServersCount(doc.data()?.altarServers || 0);
+        if (doc.exists) {
+          const data = doc.data() || {};
+          setAltarServersCount(data.altarServers || 0);
+          setChurchData(data);
+        }
       },
       (err) => console.error("Error fetching church:", err)
     );
@@ -766,6 +1031,7 @@ const EditSchedule = () => {
       {availableWeeks.length > 0 && (
         <View style={styles.headerContainer}>
           <TouchableOpacity
+            ref={tourRefs.week}
             style={styles.weekSelectorTouch}
             onPress={() => setShowWeekSelector(true)}
             activeOpacity={0.8}
@@ -796,6 +1062,7 @@ const EditSchedule = () => {
            </GlassSurface>
           </TouchableOpacity>
           <TouchableOpacity
+            ref={tourRefs.history}
             style={styles.historyButtonTouch}
             onPress={() => setAuditVisible(true)}
             activeOpacity={0.8}
@@ -856,6 +1123,7 @@ const EditSchedule = () => {
                 <View style={styles.readerRightContent}>
                   {!isViewingArchived && hasToken && (
                     <TouchableOpacity
+                      ref={index === tourNotifyIndex ? tourRefs.notify : undefined}
                       style={styles.notifyBtn}
                       onPress={(e) => {
                         e.stopPropagation();
@@ -866,6 +1134,7 @@ const EditSchedule = () => {
                     </TouchableOpacity>
                   )}
                   <TouchableOpacity
+                    ref={index === 0 ? tourRefs.reader : undefined}
                     style={[
                       styles.dropdown,
                       (isViewingArchived ||
@@ -888,6 +1157,11 @@ const EditSchedule = () => {
                   </TouchableOpacity>
                 </View>
               </View>
+              <SlotChangeBadge
+                change={changedSlots[item]}
+                personName={reader?.name}
+                tourRef={tourChangedKey === item ? tourRefs.changed : undefined}
+              />
              </GlassSurface>
             </TouchableOpacity>
           );
@@ -895,7 +1169,7 @@ const EditSchedule = () => {
 
         <View style={styles.altarSectionHeaderContainer}>
           <Text style={styles.sectionHeader}>Altar Servers</Text>
-          <View style={styles.serverInfoContainer}>
+          <View ref={tourRefs.altarCount} collapsable={false} style={styles.serverInfoContainer}>
             {!isViewingArchived && (
               <TouchableOpacity
                 onPress={() => changeDefaultServers(-1)}
@@ -988,6 +1262,7 @@ const EditSchedule = () => {
                 </View>
                 {!isViewingArchived && (
                   <TouchableOpacity
+                    ref={index === 0 ? tourRefs.remove : undefined}
                     onPress={() => removeServerFromSchedule(index)}
                     disabled={isBusy}
                     style={styles.removeTouchable}
@@ -1005,6 +1280,11 @@ const EditSchedule = () => {
                   </TouchableOpacity>
                 )}
               </View>
+              <SlotChangeBadge
+                change={server?.uid ? changedSlots[`altar:${server.uid}`] : null}
+                personName={server?.name}
+                tourRef={server?.uid && tourChangedKey === `altar:${server.uid}` ? tourRefs.changed : undefined}
+              />
              </GlassSurface>
             </TouchableOpacity>
           );
@@ -1014,6 +1294,7 @@ const EditSchedule = () => {
 
       {!isViewingArchived && (
         <TouchableOpacity
+          ref={tourRefs.add}
           style={[styles.addButton, { bottom: floatingBottom(20, tabBarInset) }, isBusy && styles.addButtonBusy]}
           onPress={handleAddServer}
           disabled={isBusy}
@@ -1040,6 +1321,7 @@ const EditSchedule = () => {
         selectedWeek={selectedWeek}
         title="Select Server"
         showNextServe={true}
+        fit={serverFit}
       />
       <ServerSelectionModal
         visible={readerDropdownIndex !== null && !isViewingArchived}
@@ -1049,8 +1331,9 @@ const EditSchedule = () => {
         lastServeData={lastServeData}
         nextServeData={nextServeData}
         selectedWeek={selectedWeek}
-        title="Select Reader"
+        title={readerDropdownIndex !== null ? `Select ${displayNames[readings[readerDropdownIndex]]} Reader` : "Select Reader"}
         showNextServe={true}
+        fit={readerFit}
       />
 
       <Modal
@@ -1235,6 +1518,8 @@ const EditSchedule = () => {
         </TouchableWithoutFeedback>
       )}
 
+      <SpotlightTour visible={tour.visible} steps={tourSteps} scenes={tourScenes} onClose={tour.close} />
+
       <ScheduleAuditModal
         visible={auditVisible}
         onClose={() => setAuditVisible(false)}
@@ -1348,6 +1633,7 @@ const useStyles = makeStyles((t) => ({
     borderWidth: 1,
     borderColor: t.isDark ? t.border : t.borderStrong,
   },
+  headerButtons: { flexDirection: "row", alignItems: "center" },
   disabledDropdown: {
     opacity: 0.5,
   },

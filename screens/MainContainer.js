@@ -901,12 +901,20 @@ export default function MainContainer() {
     setShowUnavailableModal(true);
   }, [unavailableQueue]);
 
+  // Closes the request sheet without skipping or resolving anything - for the
+  // Edit Schedule walkthrough, which opens it to show how it works.
+  const closeUnavailableAlerts = useCallback(() => {
+    setShowUnavailableModal(false);
+    setCurrentRequestId(null);
+  }, []);
+
   const alertsValue = useMemo(
     () => ({
       count: unavailableQueue.length,
       open: userRoles.admin ? openUnavailableAlerts : null,
+      close: closeUnavailableAlerts,
     }),
-    [unavailableQueue.length, userRoles.admin, openUnavailableAlerts],
+    [unavailableQueue.length, userRoles.admin, openUnavailableAlerts, closeUnavailableAlerts],
   );
 
   const handleSkipAll = useCallback(() => {

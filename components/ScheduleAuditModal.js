@@ -4,9 +4,10 @@ import {
   Text,
   TouchableOpacity,
   Modal,
-  FlatList,
+  SectionList,
   ActivityIndicator,
   Platform,
+  StyleSheet,
 } from "react-native";
 import {
   collection,
@@ -19,6 +20,8 @@ import {
 } from "@react-native-firebase/firestore";
 import Icon from "react-native-vector-icons/MaterialCommunityIcons";
 import { LIST_PERF } from "../utils/listConfig";
+import Avatar from "./Avatar";
+import { TourHost, useTourTarget } from "./SpotlightTour";
 import { makeStyles, useTheme } from "../theme";
 import { longDateLabelWithYear, parseDateKey } from "../utils/dateKeys";
 
@@ -41,6 +44,92 @@ export const ACTION_LABELS = {
   availability_response: "Availability answer",
   reminder_sent: "Reminder sent",
   schedule_changed: "Schedule changed",
+};
+
+// How entries are grouped, in display order. Shared with the Schedule Activity
+// dashboard's tiles and chips. Admin edits are judged by action, not
+// actor.kind, so an edit made before someone's admin flag was set still counts.
+export const CATEGORIES = {
+  admin: {
+    label: "Admin edits",
+    icon: "construct",
+    mdiIcon: "wrench",
+    actions: ["switch_server", "remove_server", "add_server", "set_altar_default", "approve_replacement", "rebalance", "reminder_sent"],
+  },
+  availability: {
+    label: "Availability answers",
+    icon: "chatbubble-ellipses",
+    mdiIcon: "message-reply-text",
+    actions: ["availability_response"],
+  },
+  unavailable: {
+    label: "Unavailable",
+    icon: "close-circle",
+    mdiIcon: "account-cancel",
+    actions: ["marked_unavailable", "left_schedules"],
+  },
+  automatic: {
+    label: "Automatic",
+    icon: "sync",
+    mdiIcon: "sync",
+    actions: ["generated", "schedule_created", "schedule_archived"],
+  },
+};
+const OTHER_CATEGORY = { label: "Other changes", mdiIcon: "pencil" };
+
+// Each section's colour, used for its header icon and count and for the icon
+// circle on every entry in it, so a glance says what kind of change it was.
+const categoryTint = (t, category) =>
+  ({
+    admin: t.accentText,
+    unavailable: t.dangerText,
+    availability: t.successText,
+    automatic: t.textSecondary,
+  })[category] || t.purple;
+
+// The same colour as a translucent fill, for circles and pills.
+const withAlpha = (color, alpha) => {
+  if (!color) return undefined;
+  if (color.startsWith("#") && color.length === 7) {
+    const n = parseInt(color.slice(1), 16);
+    return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${alpha})`;
+  }
+  const m = color.match(/rgba?\(([^)]+)\)/);
+  if (m) {
+    const [r, g, b] = m[1].split(",").map((v) => v.trim());
+    return `rgba(${r},${g},${b},${alpha})`;
+  }
+  return color;
+};
+// Sections read most-actionable first; the dashboard keeps CATEGORIES' order.
+const CATEGORY_ORDER = ["admin", "unavailable", "availability", "automatic", "other"];
+
+export const categoryOf = (action) =>
+  Object.keys(CATEGORIES).find((k) => CATEGORIES[k].actions.includes(action)) || "other";
+
+/**
+ * Entries (newest first) as SectionList sections: one per category, and in
+ * the all-weeks view one per week *and* category, weeks newest first. Each
+ * section knows whether it opens a new week so the header can say which.
+ */
+const buildSections = (entries, byWeek) => {
+  const groups = new Map();
+  entries.forEach((e) => {
+    const week = byWeek ? e.week || "" : "";
+    const key = `${week}|${categoryOf(e.action)}`;
+    if (!groups.has(key)) groups.set(key, { key, week, category: categoryOf(e.action), entries: [] });
+    groups.get(key).entries.push(e);
+  });
+  const weekTime = (w) => parseDateKey(w)?.getTime() ?? -Infinity;
+  const sections = [...groups.values()].sort(
+    (a, b) =>
+      weekTime(b.week) - weekTime(a.week) ||
+      CATEGORY_ORDER.indexOf(a.category) - CATEGORY_ORDER.indexOf(b.category)
+  );
+  sections.forEach((sec, i) => {
+    sec.firstOfWeek = byWeek && (i === 0 || sections[i - 1].week !== sec.week);
+  });
+  return sections;
 };
 
 export const ACTION_ICONS = {
@@ -234,7 +323,159 @@ const fallbackSummary = (entry) => {
   return "";
 };
 
-export const AuditRow = React.memo(({ entry, showWeek, onDelete }) => {
+// Summaries are written by the functions with raw role keys - "swapped Tony
+// (gospel) with Wagdy (extra)". Say them the way the rest of the app does.
+const ROLE_KEY_IN_PARENS = /\((matins|third|sixth|pauline|catholic|praxis|gospel|water|wine|altar|extra)\)/g;
+// A Firebase uid where a name should be: written when the person's account
+// has no name on it.
+const BARE_UID = /\b[A-Za-z0-9]{28}\b/g;
+const NOT_ON = new Set([null, undefined, "extra"]);
+// The same, for a whole name. Not /g, so .test() keeps no state between calls.
+const IS_UID = /^[A-Za-z0-9]{28}$/;
+
+/**
+ * A swap between someone serving and someone who wasn't is a replacement, so
+ * say it as one: "Maged replaced Tony with Wagdy on Gospel".
+ */
+const swapSummary = (entry) => {
+  if (entry.action !== "switch_server" || entry.changes.length !== 2) return null;
+  const out = entry.changes.find((c) => !NOT_ON.has(c.from) && NOT_ON.has(c.to));
+  const inn = entry.changes.find((c) => NOT_ON.has(c.from) && !NOT_ON.has(c.to));
+  if (!out || !inn || out.from !== inn.to) return null;
+  const who = entry.actor?.name && !entry.actor.name.includes("@") ? entry.actor.name : "An admin";
+  const incoming = entry.actor?.uid && entry.actor.uid === inn.uid ? "themselves" : inn.name;
+  return `${who} replaced ${out.name} with ${incoming} on ${roleName(out.from)}`;
+};
+
+const readableSummary = (text, entry) =>
+  ((entry && swapSummary(entry)) || text || "")
+    .replace(ROLE_KEY_IN_PARENS, (_, key) => `(${key === "extra" ? "not serving" : roleName(key)})`)
+    .replace(BARE_UID, "Someone")
+    .replace(/\s{2,}/g, " ");
+
+const cleanName = (name) => (name || "").replace(/\s+/g, " ").trim();
+
+/** Who made the change, for the line under the title. */
+const actorShort = (entry) => {
+  const name = cleanName(entry.actor?.name);
+  if (!name || name.includes("@") || IS_UID.test(name)) return null;
+  return name;
+};
+
+/** The swap's two sides, when one person came off a role and another went on. */
+const swapSides = (entry) => {
+  if (!["switch_server", "approve_replacement"].includes(entry.action)) return null;
+  const inn = entry.changes.find((c) => NOT_ON.has(c.from) && !NOT_ON.has(c.to));
+  if (!inn) return null;
+  let out = entry.changes.find((c) => !NOT_ON.has(c.from) && NOT_ON.has(c.to) && c.from === inn.to);
+  if (!out && entry.details?.originalUid) {
+    const p = entry.affected.find((a) => a.uid === entry.details.originalUid);
+    out = { uid: entry.details.originalUid, name: p?.name || "Original server" };
+  }
+  return out ? { out, inn, role: inn.to } : null;
+};
+
+/** A short headline for the card; the people strip carries the rest. */
+const visualTitle = (entry) => {
+  const swap = swapSides(entry);
+  if (swap) return `${entry.action === "approve_replacement" ? "Replacement" : "Replaced"} on ${roleName(swap.role)}`;
+  if (entry.action === "availability_response" && entry.changes.length === 1)
+    return `Answered ${statusLabel(entry.changes[0].statusAfter)}`;
+  if (entry.action === "rebalance" && entry.details?.altarServers != null)
+    return `Altar resized to ${entry.details.altarServers}`;
+  return ACTION_LABELS[entry.action] || "Schedule changed";
+};
+
+const firstNameOf = (name) => cleanName(name).split(" ")[0] || "Someone";
+
+const Person = ({ uid, name, faded, children }) => {
+  const styles = useStyles();
+  return (
+    <View style={styles.vPerson}>
+      <View style={faded && styles.vFaded}>
+        <Avatar uid={uid} user={{ uid, name }} size={40} borderRadius={20} showBorder={false} />
+      </View>
+      <Text style={[styles.vPersonName, faded && styles.vPersonNameFaded]} numberOfLines={1}>
+        {IS_UID.test(cleanName(name)) ? "Someone" : firstNameOf(name)}
+      </Text>
+      {children}
+    </View>
+  );
+};
+
+const Pill = ({ label, color }) => {
+  const styles = useStyles();
+  return (
+    <View style={[styles.vPill, { backgroundColor: withAlpha(color, 0.14) }]}>
+      <Text style={[styles.vPillText, { color }]} numberOfLines={1}>{label}</Text>
+    </View>
+  );
+};
+
+const statusColor = (t, status) =>
+  ({ confirmed: t.successText, unsure: t.warningText, unavailable: t.dangerText })[status] || t.textTertiary;
+
+/**
+ * The people an entry is about, drawn rather than written: a swap as
+ * "Tony → Wagdy", an absence or an answer as the person with a pill.
+ * Null when the entry is not about particular people (an altar resize).
+ */
+const PeopleStrip = ({ entry, tint }) => {
+  const styles = useStyles();
+  const t = useTheme();
+  const swap = swapSides(entry);
+  if (swap) {
+    return (
+      <View style={styles.vStrip}>
+        <Person uid={swap.out.uid} name={swap.out.name} faded />
+        <View style={styles.vArrow}>
+          <Icon name="arrow-right" size={18} color={tint} />
+        </View>
+        <Person uid={swap.inn.uid} name={swap.inn.name} />
+      </View>
+    );
+  }
+  if (entry.action === "availability_response" && entry.changes.length === 1) {
+    const c = entry.changes[0];
+    return (
+      <View style={styles.vStrip}>
+        <Person uid={c.uid} name={c.name}>
+          <Pill label={statusLabel(c.statusAfter)} color={statusColor(t, c.statusAfter)} />
+        </Person>
+      </View>
+    );
+  }
+  if (["marked_unavailable", "left_schedules"].includes(entry.action) && entry.affected.length) {
+    const shown = entry.affected.slice(0, 4);
+    return (
+      <View style={styles.vStrip}>
+        {shown.map((p) => (
+          <Person key={p.uid} uid={p.uid} name={p.name}>
+            <Pill label={p.role && p.role !== "extra" ? roleName(p.role) : "Not serving"} color={t.dangerText} />
+          </Person>
+        ))}
+        {entry.affected.length > shown.length && (
+          <Text style={styles.vMore}>+{entry.affected.length - shown.length}</Text>
+        )}
+      </View>
+    );
+  }
+  if (["add_server", "remove_server"].includes(entry.action) && entry.changes.length === 1) {
+    const c = entry.changes[0];
+    const added = entry.action === "add_server";
+    return (
+      <View style={styles.vStrip}>
+        <Person uid={c.uid} name={c.name} faded={!added}>
+          <Pill label={added ? "Added" : "Removed"} color={added ? t.successText : t.dangerText} />
+        </Person>
+      </View>
+    );
+  }
+  return null;
+};
+
+export const AuditRow = React.memo(({ entry, showWeek, onDelete, compact = false, tourName }) => {
+  const tourRef = useTourTarget(tourName);
   const styles = useStyles();
   const t = useTheme();
   const [open, setOpen] = useState(false);
@@ -243,12 +484,50 @@ export const AuditRow = React.memo(({ entry, showWeek, onDelete }) => {
     entry.affected.length > 0 || entry.changes.length > 0 || followOns.length > 0;
   const replacement = entry.details?.suggestedReplacement;
 
+  const summary = readableSummary(entry.summary || fallbackSummary(entry), entry);
+
+  const tint = categoryTint(t, categoryOf(entry.action));
+  const strip = compact ? <PeopleStrip entry={entry} tint={tint} /> : null;
+  const who = actorShort(entry);
+
+  const compactHeader = compact ? (
+    <>
+      <View style={styles.vHeader}>
+        <View style={[styles.vIcon, { backgroundColor: withAlpha(tint, 0.15) }]}>
+          <Icon name={ACTION_ICONS[entry.action] || "pencil"} size={17} color={tint} />
+        </View>
+        <View style={styles.cText}>
+          <Text style={styles.vTitle}>{visualTitle(entry)}</Text>
+          <Text style={styles.cMeta}>
+            {[who, formatWhen(entry.at), showWeek && entry.week ? weekLabel(entry.week) : null]
+              .filter(Boolean)
+              .join(" · ")}
+          </Text>
+        </View>
+        {hasDetail && (
+          <Icon name={open ? "chevron-up" : "chevron-down"} size={18} color={t.textTertiary} style={styles.cChevron} />
+        )}
+      </View>
+      {strip || <Text style={styles.vBody}>{summary}</Text>}
+      {followOns.length > 0 && (
+        <Text style={styles.cMeta}>
+          Also resized the altar on {followOns.length} other week
+          {followOns.length === 1 ? "" : "s"}
+        </Text>
+      )}
+    </>
+  ) : null;
+
   return (
     <TouchableOpacity
-      style={styles.row}
+      ref={tourRef}
+      style={compact ? styles.vCard : styles.row}
       activeOpacity={hasDetail ? 0.7 : 1}
       onPress={() => hasDetail && setOpen((o) => !o)}
     >
+      {compactHeader}
+      {!compact && (
+      <>
       <View style={styles.rowHeader}>
         <View style={styles.iconCircle}>
           <Icon name={ACTION_ICONS[entry.action] || "pencil"} size={18} color={t.accentText} />
@@ -275,7 +554,7 @@ export const AuditRow = React.memo(({ entry, showWeek, onDelete }) => {
         )}
       </View>
 
-      <Text style={styles.summary}>{entry.summary || fallbackSummary(entry)}</Text>
+      <Text style={styles.summary}>{summary}</Text>
 
       {followOns.length > 0 && (
         <Text style={styles.personMeta}>
@@ -288,10 +567,12 @@ export const AuditRow = React.memo(({ entry, showWeek, onDelete }) => {
         By {actorLine(entry.actor)}
         {entry.actor?.kind ? ` · ${ACTOR_KINDS[entry.actor.kind] || entry.actor.kind}` : ""}
       </Text>
+      </>
+      )}
 
       {open && entry.affected.length > 0 && (
-        <View style={styles.section}>
-          <Text style={styles.sectionLabel}>Before this change</Text>
+        <View style={[styles.section, compact && styles.cSection]}>
+          <Text style={[styles.sectionLabel, compact && styles.cSectionLabel]}>Before this change</Text>
           {entry.affected.map((p) => (
             <View key={`a-${p.uid}`} style={styles.personBlock}>
               <View style={styles.personRow}>
@@ -323,8 +604,8 @@ export const AuditRow = React.memo(({ entry, showWeek, onDelete }) => {
       )}
 
       {open && entry.changes.length > 0 && (
-        <View style={styles.section}>
-          <Text style={styles.sectionLabel}>What changed</Text>
+        <View style={[styles.section, compact && styles.cSection]}>
+          <Text style={[styles.sectionLabel, compact && styles.cSectionLabel]}>What changed</Text>
           {entry.changes.map((c) => (
             <View key={`c-${c.uid}`} style={styles.changeRow}>
               <Text style={styles.personName}>{c.name}</Text>
@@ -339,8 +620,8 @@ export const AuditRow = React.memo(({ entry, showWeek, onDelete }) => {
       )}
 
       {open && followOns.length > 0 && (
-        <View style={styles.section}>
-          <Text style={styles.sectionLabel}>Other weeks</Text>
+        <View style={[styles.section, compact && styles.cSection]}>
+          <Text style={[styles.sectionLabel, compact && styles.cSectionLabel]}>Other weeks</Text>
           {followOns.map((f) => (
             <View key={`f-${f.id}`} style={styles.personBlock}>
               <Text style={styles.personMeta}>{weekLabel(f.week)}</Text>
@@ -358,8 +639,8 @@ export const AuditRow = React.memo(({ entry, showWeek, onDelete }) => {
       )}
 
       {open && entry.action === "reminder_sent" && entry.details?.message && (
-        <View style={styles.section}>
-          <Text style={styles.sectionLabel}>Message</Text>
+        <View style={[styles.section, compact && styles.cSection]}>
+          <Text style={[styles.sectionLabel, compact && styles.cSectionLabel]}>Message</Text>
           <Text style={styles.personMeta}>{entry.details.message}</Text>
         </View>
       )}
@@ -370,6 +651,43 @@ AuditRow.displayName = "AuditRow";
 
 const keyExtractor = (entry) => entry.id;
 
+const SectionHeader = ({ section, collapsed, onToggle, tourName }) => {
+  const tourRef = useTourTarget(tourName);
+  const styles = useStyles();
+  const t = useTheme();
+  const cat = CATEGORIES[section.category] || OTHER_CATEGORY;
+  return (
+    <View>
+      {section.firstOfWeek ? (
+        <Text style={styles.weekHeading}>{weekLabel(section.week)}</Text>
+      ) : null}
+      <TouchableOpacity
+        ref={tourRef}
+        style={styles.groupHeader}
+        onPress={() => onToggle(section.key)}
+        activeOpacity={0.7}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: !collapsed }}
+      >
+        <View style={[styles.groupIcon, { backgroundColor: withAlpha(categoryTint(t, section.category), 0.15) }]}>
+          <Icon name={cat.mdiIcon} size={15} color={categoryTint(t, section.category)} />
+        </View>
+        <Text style={styles.groupLabel}>{cat.label}</Text>
+        <View style={[styles.groupCountPill, { backgroundColor: withAlpha(categoryTint(t, section.category), 0.15) }]}>
+          <Text style={[styles.groupCountText, { color: categoryTint(t, section.category) }]}>
+            {section.entries.length}
+          </Text>
+        </View>
+        <Icon
+          name={collapsed ? "chevron-right" : "chevron-down"}
+          size={18}
+          color={t.textTertiary}
+        />
+      </TouchableOpacity>
+    </View>
+  );
+};
+
 const ScheduleAuditModal = ({ visible, onClose, churchId, week }) => {
   const styles = useStyles();
   const t = useTheme();
@@ -377,6 +695,27 @@ const ScheduleAuditModal = ({ visible, onClose, churchId, week }) => {
   const [entries, setEntries] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const segmentRef = useTourTarget("history.segment");
+  // Section keys the admin has folded away. Kept across reloads and scope
+  // switches; keys include the week, so folding one week leaves others open.
+  const [collapsed, setCollapsed] = useState(() => new Set());
+  const toggle = useCallback((key) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  const sections = useMemo(
+    () =>
+      buildSections(entries, scope === "all").map((sec) => ({
+        ...sec,
+        data: collapsed.has(sec.key) ? [] : sec.entries,
+      })),
+    [entries, scope, collapsed]
+  );
 
   const load = useCallback(async () => {
     if (!churchId) return;
@@ -406,9 +745,32 @@ const ScheduleAuditModal = ({ visible, onClose, churchId, week }) => {
     if (visible) load();
   }, [visible, load]);
 
+  // The week is in the section heading now, so rows never repeat it.
+  // Compact rows, drawn as one rounded card per section.
+  // Visual cards: a coloured icon, a short headline, and the people involved.
+  // The first section's header and first card are the walkthrough's targets.
+  const firstSectionKey = sections[0]?.key;
   const renderItem = useCallback(
-    ({ item }) => <AuditRow entry={item} showWeek={scope === "all"} />,
-    [scope]
+    ({ item, index, section }) => (
+      <AuditRow
+        entry={item}
+        showWeek={false}
+        compact
+        tourName={index === 0 && section.key === firstSectionKey ? "history.card" : undefined}
+      />
+    ),
+    [firstSectionKey]
+  );
+  const renderSectionHeader = useCallback(
+    ({ section }) => (
+      <SectionHeader
+        section={section}
+        collapsed={collapsed.has(section.key)}
+        onToggle={toggle}
+        tourName={section.key === firstSectionKey ? "history.group" : undefined}
+      />
+    ),
+    [collapsed, toggle, firstSectionKey]
   );
 
   const empty = useMemo(
@@ -443,7 +805,7 @@ const ScheduleAuditModal = ({ visible, onClose, churchId, week }) => {
           </TouchableOpacity>
         </View>
 
-        <View style={styles.segment}>
+        <View ref={segmentRef} collapsable={false} style={styles.segment}>
           {[
             ["week", "This week"],
             ["all", "All weeks"],
@@ -463,11 +825,13 @@ const ScheduleAuditModal = ({ visible, onClose, churchId, week }) => {
         {loading && entries.length === 0 ? (
           <ActivityIndicator style={styles.spinner} color={t.accentText} />
         ) : (
-          <FlatList
+          <SectionList
             {...LIST_PERF}
-            data={entries}
+            sections={sections}
             keyExtractor={keyExtractor}
             renderItem={renderItem}
+            renderSectionHeader={renderSectionHeader}
+            stickySectionHeadersEnabled={false}
             ListEmptyComponent={empty}
             onRefresh={load}
             refreshing={loading}
@@ -475,6 +839,8 @@ const ScheduleAuditModal = ({ visible, onClose, churchId, week }) => {
           />
         )}
       </View>
+      {/* The Edit Schedule walkthrough draws here while it explains this sheet. */}
+      <TourHost scene="history" />
     </Modal>
   );
 };
@@ -563,6 +929,91 @@ const useStyles = makeStyles((t) => ({
   pillText: { fontSize: 12, fontWeight: "600" },
   changeRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 6 },
   changeText: { color: t.isDark ? "#aeaeb2" : t.textSecondary, fontSize: 14, marginLeft: 8, flexShrink: 1, textAlign: "right" },
+  weekHeading: {
+    color: t.text,
+    fontSize: 17,
+    fontWeight: "700",
+    letterSpacing: -0.3,
+    marginTop: 14,
+    marginBottom: 2,
+  },
+  groupHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingTop: 18,
+    paddingBottom: 8,
+    paddingHorizontal: 4,
+    gap: 8,
+  },
+  groupLabel: {
+    flex: 1,
+    color: t.text,
+    fontSize: 16,
+    fontWeight: "600",
+  },
+  groupCountText: { fontSize: 12, fontWeight: "700" },
+  groupIcon: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  groupCountPill: {
+    minWidth: 24,
+    height: 22,
+    paddingHorizontal: 7,
+    borderRadius: 11,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  // Visual entry cards.
+  vCard: {
+    backgroundColor: t.surface,
+    borderRadius: 16,
+    padding: 14,
+    marginBottom: 10,
+    borderWidth: t.isDark ? 0 : StyleSheet.hairlineWidth,
+    borderColor: t.border,
+  },
+  vHeader: { flexDirection: "row", alignItems: "center" },
+  vIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: 12,
+  },
+  vTitle: { color: t.text, fontSize: 16, fontWeight: "600", letterSpacing: -0.2 },
+  vBody: { color: t.textSecondary, fontSize: 15, lineHeight: 20, marginTop: 10, marginLeft: 48 },
+  vStrip: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    flexWrap: "wrap",
+    gap: 14,
+    marginTop: 12,
+    marginLeft: 48,
+  },
+  vPerson: { alignItems: "center", maxWidth: 84 },
+  vFaded: { opacity: 0.45 },
+  vPersonName: { color: t.text, fontSize: 13, fontWeight: "500", marginTop: 5 },
+  vPersonNameFaded: { color: t.textTertiary, textDecorationLine: "line-through" },
+  vArrow: { height: 40, justifyContent: "center" },
+  vPill: { borderRadius: 8, paddingHorizontal: 7, paddingVertical: 2, marginTop: 4 },
+  vPillText: { fontSize: 11, fontWeight: "700" },
+  vMore: { color: t.textTertiary, fontSize: 13, fontWeight: "600", alignSelf: "center" },
+  cText: { flex: 1 },
+  cMeta: { color: t.textTertiary, fontSize: 13, marginTop: 2 },
+  cChevron: { marginLeft: 8 },
+  cSection: { marginLeft: 48, borderTopWidth: StyleSheet.hairlineWidth },
+  cSectionLabel: {
+    color: t.textTertiary,
+    fontSize: 13,
+    fontWeight: "600",
+    textTransform: "none",
+    letterSpacing: 0,
+  },
   empty: { paddingTop: 60, paddingHorizontal: 30, alignItems: "center" },
   emptyText: { color: t.textMuted, fontSize: 15, textAlign: "center" },
 }));
