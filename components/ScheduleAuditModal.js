@@ -46,49 +46,62 @@ export const ACTION_LABELS = {
   schedule_changed: "Schedule changed",
 };
 
-// How entries are grouped, in display order. Shared with the Schedule Activity
-// dashboard's tiles and chips. Admin edits are judged by action, not
-// actor.kind, so an edit made before someone's admin flag was set still counts.
-export const CATEGORIES = {
-  admin: {
-    label: "Admin edits",
-    icon: "construct",
-    mdiIcon: "wrench",
-    actions: ["switch_server", "remove_server", "add_server", "set_altar_default", "approve_replacement", "rebalance", "reminder_sent"],
-  },
-  availability: {
-    label: "Availability answers",
-    icon: "chatbubble-ellipses",
-    mdiIcon: "message-reply-text",
-    actions: ["availability_response"],
+// How changes are grouped, by Schedule History and the Activity dashboard
+// alike. There used to be one "Admin edits" group that lumped swaps,
+// reminders and altar resizes together and buried the swaps that matter
+// most. In display order, most actionable first.
+export const CHANGE_GROUPS = {
+  swaps: {
+    label: "Swaps & replacements",
+    short: "Swaps", // where space is tight, like the Activity tiles
+    mdiIcon: "swap-horizontal",
+    actions: ["switch_server", "approve_replacement"],
   },
   unavailable: {
     label: "Unavailable",
-    icon: "close-circle",
     mdiIcon: "account-cancel",
     actions: ["marked_unavailable", "left_schedules"],
   },
+  availability: {
+    label: "Availability answers",
+    mdiIcon: "message-reply-text",
+    actions: ["availability_response"],
+  },
+  reminders: {
+    label: "Reminders sent",
+    mdiIcon: "bell-ring",
+    actions: ["reminder_sent"],
+  },
+  altar: {
+    label: "Altar size",
+    mdiIcon: "tune-vertical",
+    actions: ["add_server", "remove_server", "set_altar_default", "rebalance"],
+  },
   automatic: {
     label: "Automatic",
-    icon: "sync",
     mdiIcon: "sync",
     actions: ["generated", "schedule_created", "schedule_archived"],
   },
 };
-const OTHER_CATEGORY = { label: "Other changes", mdiIcon: "pencil" };
+export const OTHER_GROUP = { label: "Other changes", mdiIcon: "pencil" };
+const HISTORY_ORDER = [...Object.keys(CHANGE_GROUPS), "other"];
 
-// Each section's colour, used for its header icon and count and for the icon
+export const groupOf = (action) =>
+  Object.keys(CHANGE_GROUPS).find((k) => CHANGE_GROUPS[k].actions.includes(action)) || "other";
+
+// Each group's colour, used for its header icon and count and for the icon
 // circle on every entry in it, so a glance says what kind of change it was.
-const categoryTint = (t, category) =>
+export const groupTint = (t, group) =>
   ({
-    admin: t.accentText,
+    swaps: t.accentText,
     unavailable: t.dangerText,
     availability: t.successText,
-    automatic: t.textSecondary,
-  })[category] || t.purple;
+    reminders: t.warningText,
+    altar: t.purple,
+  })[group] || t.textSecondary;
 
 // The same colour as a translucent fill, for circles and pills.
-const withAlpha = (color, alpha) => {
+export const withAlpha = (color, alpha) => {
   if (!color) return undefined;
   if (color.startsWith("#") && color.length === 7) {
     const n = parseInt(color.slice(1), 16);
@@ -101,12 +114,7 @@ const withAlpha = (color, alpha) => {
   }
   return color;
 };
-// Sections read most-actionable first; the dashboard keeps CATEGORIES' order.
-const CATEGORY_ORDER = ["admin", "unavailable", "availability", "automatic", "other"];
-
-export const categoryOf = (action) =>
-  Object.keys(CATEGORIES).find((k) => CATEGORIES[k].actions.includes(action)) || "other";
-
+export 
 /**
  * Entries (newest first) as SectionList sections: one per category, and in
  * the all-weeks view one per week *and* category, weeks newest first. Each
@@ -116,15 +124,15 @@ const buildSections = (entries, byWeek) => {
   const groups = new Map();
   entries.forEach((e) => {
     const week = byWeek ? e.week || "" : "";
-    const key = `${week}|${categoryOf(e.action)}`;
-    if (!groups.has(key)) groups.set(key, { key, week, category: categoryOf(e.action), entries: [] });
+    const key = `${week}|${groupOf(e.action)}`;
+    if (!groups.has(key)) groups.set(key, { key, week, category: groupOf(e.action), entries: [] });
     groups.get(key).entries.push(e);
   });
   const weekTime = (w) => parseDateKey(w)?.getTime() ?? -Infinity;
   const sections = [...groups.values()].sort(
     (a, b) =>
       weekTime(b.week) - weekTime(a.week) ||
-      CATEGORY_ORDER.indexOf(a.category) - CATEGORY_ORDER.indexOf(b.category)
+      HISTORY_ORDER.indexOf(a.category) - HISTORY_ORDER.indexOf(b.category)
   );
   sections.forEach((sec, i) => {
     sec.firstOfWeek = byWeek && (i === 0 || sections[i - 1].week !== sec.week);
@@ -353,6 +361,16 @@ const readableSummary = (text, entry) =>
     .replace(BARE_UID, "Someone")
     .replace(/\s{2,}/g, " ");
 
+const timeOnly = (date) =>
+  date ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "Pending";
+
+// "for Dec 27": which Sunday a change was for, short enough to share a line
+// with who and when.
+const shortWeekLabel = (week) => {
+  const d = parseDateKey(week);
+  return d ? `for ${d.toLocaleDateString(undefined, { month: "short", day: "numeric" })}` : null;
+};
+
 const cleanName = (name) => (name || "").replace(/\s+/g, " ").trim();
 
 /** Who made the change, for the line under the title. */
@@ -486,7 +504,7 @@ export const AuditRow = React.memo(({ entry, showWeek, onDelete, compact = false
 
   const summary = readableSummary(entry.summary || fallbackSummary(entry), entry);
 
-  const tint = categoryTint(t, categoryOf(entry.action));
+  const tint = groupTint(t, groupOf(entry.action));
   const strip = compact ? <PeopleStrip entry={entry} tint={tint} /> : null;
   const who = actorShort(entry);
 
@@ -499,11 +517,27 @@ export const AuditRow = React.memo(({ entry, showWeek, onDelete, compact = false
         <View style={styles.cText}>
           <Text style={styles.vTitle}>{visualTitle(entry)}</Text>
           <Text style={styles.cMeta}>
-            {[who, formatWhen(entry.at), showWeek && entry.week ? weekLabel(entry.week) : null]
+            {/* With showWeek (the Activity timeline) the list is already grouped
+                by day, so the time alone is enough there. */}
+            {[
+              who,
+              showWeek ? timeOnly(entry.at) : formatWhen(entry.at),
+              showWeek && entry.week ? shortWeekLabel(entry.week) : null,
+            ]
               .filter(Boolean)
               .join(" · ")}
           </Text>
         </View>
+        {onDelete && (
+          <TouchableOpacity
+            onPress={() => onDelete(entry)}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            style={styles.deleteButton}
+            accessibilityLabel="Delete entry"
+          >
+            <Icon name="trash-can-outline" size={18} color={t.dangerText} />
+          </TouchableOpacity>
+        )}
         {hasDetail && (
           <Icon name={open ? "chevron-up" : "chevron-down"} size={18} color={t.textTertiary} style={styles.cChevron} />
         )}
@@ -655,7 +689,7 @@ const SectionHeader = ({ section, collapsed, onToggle, tourName }) => {
   const tourRef = useTourTarget(tourName);
   const styles = useStyles();
   const t = useTheme();
-  const cat = CATEGORIES[section.category] || OTHER_CATEGORY;
+  const cat = CHANGE_GROUPS[section.category] || OTHER_GROUP;
   return (
     <View>
       {section.firstOfWeek ? (
@@ -669,12 +703,12 @@ const SectionHeader = ({ section, collapsed, onToggle, tourName }) => {
         accessibilityRole="button"
         accessibilityState={{ expanded: !collapsed }}
       >
-        <View style={[styles.groupIcon, { backgroundColor: withAlpha(categoryTint(t, section.category), 0.15) }]}>
-          <Icon name={cat.mdiIcon} size={15} color={categoryTint(t, section.category)} />
+        <View style={[styles.groupIcon, { backgroundColor: withAlpha(groupTint(t, section.category), 0.15) }]}>
+          <Icon name={cat.mdiIcon} size={15} color={groupTint(t, section.category)} />
         </View>
         <Text style={styles.groupLabel}>{cat.label}</Text>
-        <View style={[styles.groupCountPill, { backgroundColor: withAlpha(categoryTint(t, section.category), 0.15) }]}>
-          <Text style={[styles.groupCountText, { color: categoryTint(t, section.category) }]}>
+        <View style={[styles.groupCountPill, { backgroundColor: withAlpha(groupTint(t, section.category), 0.15) }]}>
+          <Text style={[styles.groupCountText, { color: groupTint(t, section.category) }]}>
             {section.entries.length}
           </Text>
         </View>

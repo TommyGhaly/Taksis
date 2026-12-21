@@ -34,9 +34,16 @@ import {
   normalise,
   foldFollowOns,
   withFollowOns,
-  CATEGORIES,
-  categoryOf,
+  CHANGE_GROUPS,
+  OTHER_GROUP,
+  groupOf,
+  groupTint,
+  withAlpha,
 } from '../../components/ScheduleAuditModal';
+import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
+
+// Groups that are an admin's doing, for "Who made changes".
+const ADMIN_GROUPS = new Set(['swaps', 'reminders', 'altar']);
 
 // Same roles as DatabaseManager's palette, resolved from the active theme.
 const paletteCache = new Map();
@@ -119,28 +126,47 @@ const recordAdminDeletion = async (entries) => {
 
 // ── Pieces ───────────────────────────────────────────────────────────────────
 
-function Chip({ label, active, onPress, icon }) {
+function Chip({ label, active, onPress, icon, mdi, tint }) {
   const s = useS();
   const C = usePalette();
   const t = useTheme();
   return (
-    <TouchableOpacity style={[s.chip, active && s.chipActive]} onPress={onPress} activeOpacity={0.8}>
-      {icon ? <Ionicons name={icon} size={13} color={active ? t.onAccent : C.t3} style={{ marginRight: 5 }} /> : null}
+    <TouchableOpacity
+      style={[s.chip, active && s.chipActive, active && tint && { backgroundColor: tint, borderColor: tint }]}
+      onPress={onPress}
+      activeOpacity={0.8}
+    >
+      {icon && mdi ? (
+        <Icon name={icon} size={14} color={active ? t.onAccent : tint || C.t3} style={{ marginRight: 5 }} />
+      ) : icon ? (
+        <Ionicons name={icon} size={13} color={active ? t.onAccent : C.t3} style={{ marginRight: 5 }} />
+      ) : null}
       <Text style={[s.chipText, active && s.chipTextActive]} numberOfLines={1}>{label}</Text>
     </TouchableOpacity>
   );
 }
 
-function StatTile({ label, value, icon, active, onPress }) {
+// `tint` colours a group's tile the way History colours that group.
+function StatTile({ label, value, icon, mdi, tint, active, onPress }) {
   const s = useS();
   const C = usePalette();
   const t = useTheme();
+  const color = tint || C.accentSoft;
   return (
     <TouchableOpacity style={s.tileHit} onPress={onPress} activeOpacity={0.85}>
-      <GlassSurface style={[s.tile, active && s.tileActive]} interactive tint={active ? t.accentFill : undefined}>
-        <View style={s.tileIcon}><Ionicons name={icon} size={16} color={C.accentSoft} /></View>
-        <Text style={s.tileValue}>{value}</Text>
-        <Text style={s.tileLabel} numberOfLines={1}>{label}</Text>
+      <GlassSurface
+        style={[s.tile, active && s.tileActive, active && tint && { borderColor: tint }]}
+        interactive
+        tint={active ? (tint ? withAlpha(tint, 0.14) : t.accentFill) : undefined}
+      >
+        {/* Icon beside the figures rather than above them, to keep the grid short. */}
+        <View style={[s.tileIcon, tint && { backgroundColor: withAlpha(tint, 0.15) }]}>
+          {mdi ? <Icon name={icon} size={16} color={color} /> : <Ionicons name={icon} size={15} color={color} />}
+        </View>
+        <View style={s.tileText}>
+          <Text style={s.tileValue}>{value}</Text>
+          <Text style={s.tileLabel} numberOfLines={1}>{label}</Text>
+        </View>
       </GlassSurface>
     </TouchableOpacity>
   );
@@ -339,8 +365,9 @@ export default function ScheduleActivity() {
   }, [entries, rangeDef]);
 
   const stats = useMemo(() => {
-    const out = { total: entries.length, admin: 0, availability: 0, unavailable: 0, automatic: 0 };
-    entries.forEach((e) => { const c = categoryOf(e.action); if (c in out) out[c] += 1; });
+    const out = { total: entries.length };
+    Object.keys(CHANGE_GROUPS).forEach((k) => { out[k] = 0; });
+    entries.forEach((e) => { const g = groupOf(e.action); if (g in out) out[g] += 1; });
     return out;
   }, [entries]);
 
@@ -364,7 +391,7 @@ export default function ScheduleActivity() {
       if (e.actor?.uid && e.actor?.name && !known.has(e.actor.uid)) known.set(e.actor.uid, e.actor.name);
     });
     entries.forEach((e) => {
-      if (categoryOf(e.action) === 'automatic') return; // generation touches everyone
+      if (groupOf(e.action) === 'automatic') return; // generation touches everyone
       // A replacement entry also carries the person being replaced. They were
       // already counted when they were marked unavailable.
       const skip = e.action === 'approve_replacement' ? e.details?.originalUid : null;
@@ -383,7 +410,7 @@ export default function ScheduleActivity() {
   const topActors = useMemo(() => {
     const counts = new Map();
     entries.forEach((e) => {
-      if (categoryOf(e.action) !== 'admin' || !e.actor?.uid) return;
+      if (!ADMIN_GROUPS.has(groupOf(e.action)) || !e.actor?.uid) return;
       const row = counts.get(e.actor.uid) || { key: e.actor.uid, name: e.actor.name || 'Unknown', count: 0 };
       row.count += 1;
       counts.set(e.actor.uid, row);
@@ -398,7 +425,7 @@ export default function ScheduleActivity() {
     const q = search.trim().toLowerCase();
     const size = rangeDef.bucketDays * DAY;
     return entries.filter((e) => {
-      if (category && categoryOf(e.action) !== category) return false;
+      if (category && groupOf(e.action) !== category) return false;
       if (bucket != null) {
         const t = startOfDay(e.at).getTime();
         if (t < bucket || t >= bucket + size) return false;
@@ -491,9 +518,9 @@ export default function ScheduleActivity() {
 
       <View style={s.tiles}>
         <StatTile label="All changes" value={stats.total} icon="pulse" active={!category} onPress={() => setCategory(null)} />
-        {Object.entries(CATEGORIES).filter(([k]) => k !== 'automatic').map(([k, c]) => (
-          <StatTile key={k} label={c.label} value={stats[k]} icon={c.icon} active={category === k}
-            onPress={() => setCategory(category === k ? null : k)} />
+        {Object.entries(CHANGE_GROUPS).filter(([k]) => k !== 'automatic').map(([k, g]) => (
+          <StatTile key={k} label={g.short || g.label} value={stats[k]} icon={g.mdiIcon} mdi tint={groupTint(t, k)}
+            active={category === k} onPress={() => setCategory(category === k ? null : k)} />
         ))}
       </View>
 
@@ -529,10 +556,12 @@ export default function ScheduleActivity() {
       </View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.chipRow}>
         <Chip label="Everything" active={!category} onPress={() => setCategory(null)} />
-        {Object.entries(CATEGORIES).map(([k, c]) => (
-          <Chip key={k} label={c.label} icon={c.icon} active={category === k} onPress={() => setCategory(category === k ? null : k)} />
+        {Object.entries(CHANGE_GROUPS).map(([k, g]) => (
+          <Chip key={k} label={g.label} icon={g.mdiIcon} mdi tint={groupTint(t, k)} active={category === k}
+            onPress={() => setCategory(category === k ? null : k)} />
         ))}
-        <Chip label="Other" active={category === 'other'} onPress={() => setCategory(category === 'other' ? null : 'other')} />
+        <Chip label={OTHER_GROUP.label} icon={OTHER_GROUP.mdiIcon} mdi active={category === 'other'}
+          onPress={() => setCategory(category === 'other' ? null : 'other')} />
       </ScrollView>
 
       <View style={s.resultBar}>
@@ -574,7 +603,7 @@ export default function ScheduleActivity() {
           <Text style={s.dayCount}>{section.data.length}</Text>
         </View>
       )}
-      renderItem={({ item }) => <AuditRow entry={item} showWeek onDelete={confirmDeleteOne} />}
+      renderItem={({ item }) => <AuditRow entry={item} showWeek compact onDelete={confirmDeleteOne} />}
       stickySectionHeadersEnabled={false}
       refreshing={loading}
       onRefresh={load}
@@ -608,13 +637,14 @@ const useS = makeStyles((t) => {
   segmentText: { color: C.t3, fontSize: 13, fontWeight: '700' },
   segmentTextActive: { color: C.t1 },
 
-  tiles: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 12 },
+  tiles: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 },
   tileHit: { flexGrow: 1, flexBasis: '45%' },
-  tile: { flexGrow: 1, backgroundColor: C.card, borderRadius: 14, padding: 14, borderWidth: 1, borderColor: C.hair },
+  tile: { flexGrow: 1, flexDirection: 'row', alignItems: 'center', backgroundColor: C.card, borderRadius: 12, paddingVertical: 10, paddingHorizontal: 12, borderWidth: 1, borderColor: C.hair },
   tileActive: { borderColor: C.accentSoft, backgroundColor: t.accentFill },
-  tileIcon: { width: 28, height: 28, borderRadius: 14, backgroundColor: t.accentFill, alignItems: 'center', justifyContent: 'center', marginBottom: 10 },
-  tileValue: { color: C.t1, fontSize: 28, fontWeight: '700', letterSpacing: -0.5, fontVariant: ['tabular-nums'] },
-  tileLabel: { color: C.t3, fontSize: 13, marginTop: 2 },
+  tileIcon: { width: 30, height: 30, borderRadius: 15, backgroundColor: t.accentFill, alignItems: 'center', justifyContent: 'center', marginRight: 10 },
+  tileText: { flex: 1, minWidth: 0 },
+  tileValue: { color: C.t1, fontSize: 20, fontWeight: '700', letterSpacing: -0.4, fontVariant: ['tabular-nums'] },
+  tileLabel: { color: C.t3, fontSize: 12, marginTop: 1 },
 
   card: { backgroundColor: C.card, borderRadius: 14, padding: 16, marginBottom: 12, borderWidth: 1, borderColor: C.hair },
   cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 12 },

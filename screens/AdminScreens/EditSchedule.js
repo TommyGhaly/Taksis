@@ -411,7 +411,7 @@ const EditSchedule = () => {
               target: "history.group",
               radius: 10,
               title: "Grouped by kind",
-              body: "Blue is admin edits, red is people who can't come, green is availability answers and gray is automatic. Tap a heading to fold that group away.",
+              body: "Blue is swaps and replacements, red is people who can't come, green is availability answers, orange is reminders sent, purple is altar size changes and gray is automatic. Tap a heading to fold that group away.",
             },
             {
               scene: "history",
