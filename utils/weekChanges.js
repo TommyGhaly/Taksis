@@ -156,7 +156,12 @@ export function slotProvenance(entries, readers, altar) {
     let index = -1;
     let arrival = null;
     for (let i = ordered.length - 1; i >= 0; i--) {
-      const c = ordered[i].changes.find((ch) => ch.uid === slot.uid && ch.to === slot.role);
+      // A move *into* the role. An availability answer is also recorded as a
+      // change to the role (from it, to it, status only) and must not count,
+      // or confirming would credit the person with swapping themselves in.
+      const c = ordered[i].changes.find(
+        (ch) => ch.uid === slot.uid && ch.to === slot.role && ch.from !== slot.role
+      );
       if (c) {
         index = i;
         arrival = c;
