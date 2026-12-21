@@ -1130,8 +1130,20 @@ def unavailable(request_data: dict, audit_actor: Dict[str, Any] = None,
         }
         
         # Pass excluded_uids to find_replacement
+        altar_others = None
+        if key[0] == "altar":
+            # Everyone else on the altar right now. Slots vacated earlier in
+            # this same request already hold N/A, so a family pulling two
+            # older siblings off is judged on who is actually left.
+            altar_others = [
+                s.get("uid") for i, s in enumerate(schedule_data.get("altar") or [])
+                if i != key[1] and isinstance(s, dict)
+                and s.get("uid") and s.get("name") != "N/A"
+            ]
+
         suggested_replacement = find_replacement(
-            key, extra_deacons, excluded_uids, scoring_context
+            key, extra_deacons, excluded_uids, scoring_context,
+            altar_others=altar_others,
         )
         
         # Add the new replacement to excluded set for subsequent iterations
@@ -1208,7 +1220,107 @@ def unavailable(request_data: dict, audit_actor: Dict[str, Any] = None,
     logging.info(f"Unavailability recorded for week {week_id}")
 
 
-def find_replacement(key, extra_deacons: List[Dict[str, Any]], excluded_uids: set = None, context: Dict[str, Any] = None) -> Dict[str, str]:
+# ---------------------------------------------------------------------------
+# Replacement-only terms
+# ---------------------------------------------------------------------------
+#
+# These apply when an admin needs one person for one open slot, not to weekly
+# generation: they would shift every golden transcript and the fairness
+# measurements in `tests/fairness.py`, and generation already balances roles
+# across a whole sheet at once. The app's fit indicator (utils/fitScore.js)
+# mirrors them - keep the two in step.
+
+# An altar with nobody this old on it gets an older replacement if one exists.
+OLDER_ALTAR_AGE = 16
+
+# Score points for someone whose recent history does not include this role at
+# all. The role_repeat weight already charges people who keep holding it; this
+# is the other half - actively favouring the person who has not had it lately.
+ROLE_GAP_BONUS = 10
+
+# Set on a suggestion when the altar rule could not be met.
+WARNING_NO_OLDER_ALTAR = "no_older_altar_server"
+
+# Someone whose suggestion an admin accepted recently is the go-to fill-in;
+# without this the picker keeps naming the same few reliable people, since the
+# reliable pool is small and accepting resets only their rotation. Each
+# acceptance in the window costs this many points, up to the cap - enough to
+# hand the next one to a comparable person, never enough to pass over someone
+# clearly worse. Only *accepted* suggestions count: one an admin ignored or
+# overrode says nothing about how often that person is being leaned on.
+REPEAT_ACCEPT_WINDOW_WEEKS = 8
+REPEAT_ACCEPT_PENALTY = 15
+REPEAT_ACCEPT_CAP = 3
+
+
+def deacon_age(deacon) -> int:
+    """Roster age as an int; 0 when missing or unparseable."""
+    try:
+        return int((deacon or {}).get("age") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def role_gap_bonus(deacon, role) -> float:
+    """ROLE_GAP_BONUS if `role` is absent from their recent history.
+
+    Nothing for someone with no history at all - the famine term already
+    looks after newcomers, and doubling up would push them past people with a
+    genuine claim.
+    """
+    history = (deacon.get("roleHistory") or [])[:ROLE_HISTORY_WINDOW]
+    if not history or role in history:
+        return 0.0
+    return float(ROLE_GAP_BONUS)
+
+
+def altar_lacks_older(altar_uids, ages) -> bool:
+    """True when none of `altar_uids` is OLDER_ALTAR_AGE or over."""
+    return not any((ages.get(uid) or 0) >= OLDER_ALTAR_AGE for uid in altar_uids)
+
+
+def recently_accepted_counts(client, church_id, now=None) -> Dict[str, int]:
+    """uid -> how many of their replacement suggestions were accepted lately.
+
+    Read from the audit trail: `approve_replacement` entries record the
+    suggestion and whether the admin took it. Queried on time alone (a
+    single-field range, so no composite index) and filtered here; the window
+    holds a few dozen entries at most.
+    """
+    from files.audit import AUDIT_COLLECTION
+    from google.cloud.firestore_v1.base_query import FieldFilter
+
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    cutoff = now - datetime.timedelta(weeks=REPEAT_ACCEPT_WINDOW_WEEKS)
+    counts: Dict[str, int] = {}
+    try:
+        entries = (
+            client.collection("churches").document(church_id)
+            .collection(AUDIT_COLLECTION)
+            .where(filter=FieldFilter("at", ">=", cutoff))
+            .stream()
+        )
+        for doc in entries:
+            data = doc.to_dict() or {}
+            details = data.get("details") or {}
+            if data.get("action") != "approve_replacement" or not details.get("acceptedSuggestion"):
+                continue
+            uid = (details.get("suggestedReplacement") or {}).get("uid")
+            if uid:
+                counts[uid] = counts.get(uid, 0) + 1
+    except Exception:
+        # A missing history must not block a replacement suggestion.
+        logging.exception("could not read accepted replacements for %s", church_id)
+    return counts
+
+
+def repeat_accept_penalty(uid, context) -> float:
+    count = ((context or {}).get("recent_accepts") or {}).get(uid, 0)
+    return float(min(count, REPEAT_ACCEPT_CAP) * REPEAT_ACCEPT_PENALTY)
+
+
+def find_replacement(key, extra_deacons: List[Dict[str, Any]], excluded_uids: set = None,
+                     context: Dict[str, Any] = None, altar_others: List[str] = None) -> Dict[str, str]:
     """
     Finds the best replacement for a role using the appropriate scoring algorithm.
 
@@ -1219,13 +1331,33 @@ def find_replacement(key, extra_deacons: List[Dict[str, Any]], excluded_uids: se
         context: Scoring context from create_extra_deacons. Omitting it scores
             on rotation and age alone - which would suggest the very people the
             reliability term exists to stop suggesting.
+        altar_others: For an altar slot, the uids on the altar apart from the
+            slot being filled. When none of them is OLDER_ALTAR_AGE or over,
+            only older candidates are considered - unless there are none, in
+            which case the best younger one is returned with a `warning`.
 
     Returns:
-        Dict with "name" and "uid" of suggested replacement, or N/A if none available
+        Dict with "name" and "uid" of suggested replacement, or N/A if none
+        available, plus "warning" when the suggestion breaks the altar rule.
     """
     excluded_uids = excluded_uids or set()
 
     available_deacons = [d for d in extra_deacons if d.get("uid") not in excluded_uids]
+
+    # key is ("altar", index) or ("gospel",); the role name is key[0] either way.
+    role = key[0]
+
+    # Before the reliable narrowing: an older server matters more than a
+    # reliable flag, so a reliable-but-young pool must not hide an older one.
+    warning = None
+    if role == "altar" and altar_others is not None:
+        ages = (context or {}).get("ages") or {}
+        if altar_lacks_older(altar_others, ages):
+            older = [d for d in available_deacons if deacon_age(d) >= OLDER_ALTAR_AGE]
+            if older:
+                available_deacons = older
+            elif available_deacons:
+                warning = WARNING_NO_OLDER_ALTAR
 
     # Same scoring, smaller pool: only deacons marked reliable, unless none of
     # them are free this week - then everyone available, as before.
@@ -1237,9 +1369,6 @@ def find_replacement(key, extra_deacons: List[Dict[str, Any]], excluded_uids: se
     if not available_deacons:
         return {"name": "N/A", "uid": str(uuid.uuid4())}
 
-    # key is ("altar", index) or ("gospel",); the role name is key[0] either way.
-    role = key[0]
-
     if role not in ROLE_RULES:
         return {
             "name": available_deacons[0].get("name"),
@@ -1249,15 +1378,25 @@ def find_replacement(key, extra_deacons: List[Dict[str, Any]], excluded_uids: se
     # Score copies: these dicts belong to the caller's extra_deacons list, and
     # scoring writes `value` onto them.
     scored_deacons = score_role([d.copy() for d in available_deacons], role, context)
+    for deacon in scored_deacons:
+        # Fallback tiers stay where they are; the bonus only reorders people
+        # who are genuinely eligible.
+        if deacon["value"] > SCORE_COOLDOWN:
+            deacon["value"] += role_gap_bonus(deacon, role)
+            deacon["value"] -= repeat_accept_penalty(deacon.get("uid"), context)
+    scored_deacons = sort_values(scored_deacons)
 
     if not scored_deacons:
         return {"name": "N/A", "uid": str(uuid.uuid4())}
 
     best_candidate = scored_deacons[0]
-    return {
+    suggestion = {
         "name": best_candidate.get("name"),
         "uid": best_candidate.get("uid")
     }
+    if warning:
+        suggestion["warning"] = warning
+    return suggestion
 
 
 def _decay_frequency(value: float) -> float:
@@ -1400,6 +1539,10 @@ def create_extra_deacons(church_id: str, extra_deacons: List[Dict[str, Any]], we
     # Admins flag who can be relied on to step in (Deacon Edits, attendance
     # view). find_replacement draws from them first.
     context["reliable_uids"] = set(church_data.get("reliableUids") or [])
+    # Whole roster, so the altar rule can see the ages of people already
+    # serving - they are not in `available`.
+    context["ages"] = {d.get("uid"): deacon_age(d) for d in roster if d.get("uid")}
+    context["recent_accepts"] = recently_accepted_counts(firestore_client, church_id)
     return available, context
 
 

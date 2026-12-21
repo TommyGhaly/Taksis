@@ -10,6 +10,9 @@ should hold whatever the schedule looks like:
   4. The people making an unavailability request cannot be the answer to it.
   5. Schedules do not violate the roles' own age and rank constraints.
   6. History derived from the archive reproduces the counters it replaces.
+  7. An altar with no older server is not given another young replacement.
+  8. Between equals, the replacement who has not had the role lately wins.
+  9. Someone whose suggestion was accepted lately yields to an equal peer.
 
     venv/bin/python -m tests.test_scheduling
 """
@@ -21,8 +24,15 @@ from files.schedule_generation import (
     ROLE_HISTORY_WINDOW,
     ROLE_RULES,
     apply_service_history,
+    OLDER_ALTAR_AGE,
+    REPEAT_ACCEPT_CAP,
+    REPEAT_ACCEPT_PENALTY,
+    ROLE_GAP_BONUS,
+    WARNING_NO_OLDER_ALTAR,
     assigned_roles,
+    build_context,
     credit_assignment,
+    find_replacement,
     get_scheduled_uids,
     load_service_history,
     parse_week_id,
@@ -404,6 +414,84 @@ def test_derived_history_matches_the_counters():
           f"only {len(history)} people ever served")
 
 
+def _candidate(uid, age, role_history=None, weeks_since=6):
+    return {
+        "uid": uid, "name": uid, "age": age, "experience": 5, "frequency": 5,
+        "rank": "Reader (Anagnostis)", "weeksSince": weeks_since,
+        "lastWeeksSince": 0, "assignedCount": 10, "declinedCount": 0,
+        "roleHistory": role_history or [],
+    }
+
+
+def test_altar_keeps_an_older_server():
+    """No older server left on the altar: the suggestion must be older.
+
+    The young candidate is the better score on paper - inside the altar's age
+    window, which the older one is not - so this only passes if the rule
+    actually filters rather than nudging.
+    """
+    young = _candidate("young", 12)
+    older = _candidate("older", OLDER_ALTAR_AGE + 14)
+    pool = [young, older]
+    context = build_context(pool)
+    context["ages"] = {"kid-a": 10, "kid-b": 11, "teen": OLDER_ALTAR_AGE}
+
+    plain = find_replacement(("altar", 0), pool, set(), context)
+    check("without the rule the young one scores best", plain["uid"] == "young")
+
+    pick = find_replacement(("altar", 0), pool, set(), context,
+                            altar_others=["kid-a", "kid-b"])
+    check("all-young altar gets the older candidate", pick["uid"] == "older")
+    check("and no warning when the rule is met", "warning" not in pick)
+
+    pick = find_replacement(("altar", 0), pool, set(), context,
+                            altar_others=["kid-a", "teen"])
+    check("an altar that has an older server is scored normally",
+          pick["uid"] == "young")
+
+    pick = find_replacement(("altar", 0), [young], set(), context,
+                            altar_others=["kid-a"])
+    check("no older candidate falls back to the younger one",
+          pick["uid"] == "young")
+    check("and flags it", pick.get("warning") == WARNING_NO_OLDER_ALTAR)
+
+
+def test_role_gap_breaks_ties():
+    """Two identical candidates; only one has held the role recently."""
+    recent = _candidate("recent", 30, role_history=["praxis", "water"])
+    rested = _candidate("rested", 30, role_history=["water", "wine"])
+    context = build_context([recent, rested])
+    context["weights"]["role_repeat"] = 0  # isolate the gap bonus
+    pick = find_replacement(("praxis",), [recent, rested], set(), context)
+    check("the one who has not read praxis lately is picked",
+          pick["uid"] == "rested")
+    check("gap bonus is positive", ROLE_GAP_BONUS > 0)
+
+
+
+def test_recent_accepts_rotate_suggestions():
+    """Equal candidates: the one who keeps being accepted steps aside."""
+    leaned_on = _candidate("leaned-on", 30, role_history=["water"])
+    fresh = _candidate("fresh", 30, role_history=["water"])
+    pool = [leaned_on, fresh]
+    context = build_context(pool)
+
+    first = find_replacement(("praxis",), pool, set(), context)["uid"]
+    context["recent_accepts"] = {first: 1}
+    second = find_replacement(("praxis",), pool, set(), context)["uid"]
+    check("an accepted suggestion hands the next one to a peer", second != first)
+
+    # The penalty is capped: it must not bury someone far better.
+    strong = _candidate("strong", 20, role_history=["water"], weeks_since=20)
+    weak = _candidate("weak", 30, role_history=["water"], weeks_since=3)
+    context = build_context([strong, weak])
+    context["recent_accepts"] = {"strong": 10}
+    pick = find_replacement(("praxis",), [strong, weak], set(), context)["uid"]
+    check("a much stronger candidate still wins past the cap",
+          pick == "strong",
+          f"cap {REPEAT_ACCEPT_CAP * REPEAT_ACCEPT_PENALTY} pts")
+
+
 def main():
     test_declared_are_never_scheduled()
     test_thin_roster_degrades_to_na()
@@ -416,6 +504,9 @@ def main():
     test_apply_service_history_fields()
     test_archive_and_pending_weeks_are_merged()
     test_derived_history_matches_the_counters()
+    test_altar_keeps_an_older_server()
+    test_role_gap_breaks_ties()
+    test_recent_accepts_rotate_suggestions()
 
     print()
     if FAILURES:
