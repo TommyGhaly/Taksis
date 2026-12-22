@@ -38,7 +38,7 @@ import requests
 logging.info('Attempting to import utility and notification_manager in schedule_generation')
 from files.utility import *
 from files.notification_manager import *
-from files.audit import SYSTEM_ACTOR, people_context, record_action
+from files.audit import SYSTEM_ACTOR, people_context, record_action, record_event
 # Sample-size-aware scoring, shared with the attendance reports: a perfect
 # record over 2 weeks must not outrank a strong record over 40.
 from attendance_statistics import wilson_lower_bound
@@ -1065,6 +1065,8 @@ def unavailable(request_data: dict, audit_actor: Dict[str, Any] = None,
         return
 
     schedule_data = schedule_doc.to_dict()
+    # to_dict() hands back a fresh copy, so this stays as the week stood.
+    schedule_before = schedule_doc.to_dict()
     
     unavailable_ref = (
         firestore_client.collection("churches")
@@ -1191,7 +1193,14 @@ def unavailable(request_data: dict, audit_actor: Dict[str, Any] = None,
             })
 
     unavailable_ref.set(unavailable_data, merge=True)
-    write = schedule_ref.update(schedule_data)
+
+    # Someone not on this week's sheet at all leaves it exactly as it was. Don't
+    # write it back: an update that changes nothing gets the *previous* write's
+    # update_time, and the audit keys entries by that time, so the record below
+    # would land on whatever last changed the week and relabel it as this. That
+    # is how one deleted account came to own a whole week's generation.
+    changed = schedule_data != schedule_before
+    write = schedule_ref.update(schedule_data) if changed else None
 
     if audit_actor is not None:
         name = (user_data.get("name") if user_doc.exists else None) or user_id
@@ -1201,12 +1210,20 @@ def unavailable(request_data: dict, audit_actor: Dict[str, Any] = None,
             who = f"{audit_actor['name']} marked {name}{' and family' if family else ''} unavailable"
         if not vacated:
             who += " (not serving that week)"
-        record_action(
-            church_id, week_id, write.update_time, audit_action, audit_actor, who,
-            affected=affected,
-            details={"family": bool(family), "vacated": vacated},
-            client=firestore_client,
-        )
+        details = {"family": bool(family), "vacated": vacated}
+        if changed:
+            record_action(
+                church_id, week_id, write.update_time, audit_action, audit_actor, who,
+                affected=affected, details=details, client=firestore_client,
+            )
+        elif audit_action != "left_schedules":
+            # Saying "I'm away" for a week you weren't on is still worth a line
+            # in History, just under its own id. Leaving the church sweeps every
+            # week, so for that only the weeks it actually changed are logged.
+            record_event(
+                church_id, week_id, audit_action, audit_actor, who,
+                affected=affected, details=details, client=firestore_client,
+            )
 
     # Frequency decay plus the decline counters, in a single roster write.
     if user_doc.exists:
