@@ -2,7 +2,7 @@ import React, { useState, useCallback, useMemo, useEffect, useLayoutEffect, useR
 import {
   View, Text, TouchableOpacity, TouchableWithoutFeedback,
   StyleSheet, ScrollView, Modal, TextInput, Switch,
-  FlatList, Alert, KeyboardAvoidingView, Platform,
+  FlatList, Alert, Keyboard, KeyboardAvoidingView, Platform,
   ActivityIndicator, Pressable,
   useWindowDimensions,
 } from "react-native";
@@ -23,17 +23,24 @@ import {
   where,
 } from "@react-native-firebase/firestore";
 import { getAuth } from "@react-native-firebase/auth";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import PaschaArchiveViewer from "../../components/PaschaArchiveViewer";
 import Avatar from "../../components/Avatar";
+import PaschaReaders from "../../components/PaschaReaders";
+import PaschaReadingRow, { readersOf } from "../../components/PaschaReadingRow";
+import PaschaTextSize from "../../components/PaschaTextSize";
 import * as avatarCache from "../../utils/avatarCache";
 import SkeletonScreen from "../../components/Skeleton";
 import useAfterInteractions from "../../hooks/useAfterInteractions";
 import useResponsiveLayout from "../../hooks/useResponsiveLayout";
+import useCenteredTab from "../../hooks/useCenteredTab";
+import usePaschaToday from "../../hooks/usePaschaToday";
 import {
   expandReadings, countSlots, dayProgress, isAssignableSlot, isPsalmSlot,
-  hasLanguagePicker, languageOptionsFor, effectiveLanguage, langDisplay, langShort,
+  hasLanguagePicker, languageOptionsFor, effectiveLanguage, langDisplay,
   langFirestoreKey, psalmReadersKey, prophecyCopticToggleKey,
   ASSIGNABLE, READING_META, MAX_PSALM_READERS, readingDisplay, readingMetaFor,
+  buildReaderTally, readerKey, DEFAULT_FONT_MULTIPLIERS, TEXT_SIZES, resolvedFontScale, readerTallyFor, readingRowText, readingColor, tallyTypes,
 } from "../Pascha/PaschaReadingUtils";
 import { DAY_SHORT_LABELS } from "../Pascha/DayConstants";
 import { makeStyles, useTheme, GlassSurface, useTabBarInset } from "../../theme";
@@ -88,14 +95,6 @@ function usePaschaTokens() {
 }
 
 // ── Font size multiplier ──────────────────────────────────────────────────────
-var DEFAULT_FONT_MULTIPLIERS = { small: 0.85, medium: 1.0, large: 1.18 };
-
-function resolvedFontScale(fontSizeScale, fontSizeMultipliers) {
-  var map = fontSizeMultipliers != null ? fontSizeMultipliers : DEFAULT_FONT_MULTIPLIERS;
-  var result = map[fontSizeScale];
-  return result != null ? result : 1.0;
-}
-
 function sf(base, multiplier) {
   return Math.round(base * multiplier * 10) / 10;
 }
@@ -162,37 +161,14 @@ function useSheetPresentation(maxCardWidth) {
 
 // ── Psalm reader row ──────────────────────────────────────────────────────────
 var PsalmReadersRow = function(props) {
-  var { CARD, CARD2, T2, T3 } = usePaschaTokens();
   var hm = useHmStyles();
   var readers = props.readers != null ? props.readers : [];
   var onOpen = props.onOpen;
-  var label = props.label;
   var fs = props.fontScale != null ? props.fontScale : 1;
-  var has = readers.length > 0;
   return (
-    <TouchableOpacity style={[hm.assignBtn, has && hm.assignBtnFilled]} onPress={onOpen} activeOpacity={0.7}>
-      {has ? (
-        <>
-          <View style={{ flexDirection: "row" }}>
-            {readers.slice(0, 4).map(function(r, i) {
-              return (
-                <Avatar key={r.uid || r.name || i} uid={r.uid} size={26}
-                  style={{ marginLeft: i > 0 ? -8 : 0, borderWidth: 1.5, borderColor: CARD, backgroundColor: CARD2 }} />
-              );
-            })}
-          </View>
-          <Text style={[hm.assignedName, tx(14, fs)]} numberOfLines={1}>
-            {readers.length === 1 ? readers[0].name : (readers.length + " readers assigned")}
-          </Text>
-          <Icon name="pencil-outline" size={14} color={T2} />
-        </>
-      ) : (
-        <>
-          <Icon name="account-multiple-plus-outline" size={16} color={T2} />
-          <Text style={[hm.unassignedTxt, tx(14, fs)]}>{label || ("Assign readers (up to " + MAX_PSALM_READERS + ")")}</Text>
-          <Icon name="chevron-right" size={14} color={T3} />
-        </>
-      )}
+    <TouchableOpacity style={hm.assignBtn} onPress={onOpen} activeOpacity={0.7}>
+      <PaschaReaders readers={readers} empty="Assign readers" fontScale={fs}
+        textStyle={[hm.assignTxt, tx(15, fs)]} emptyStyle={hm.assignTxtNone} />
     </TouchableOpacity>
   );
 };
@@ -201,6 +177,7 @@ var PsalmReadersRow = function(props) {
 var LanguagePill = function(props) {
   var { BLUE, T2 } = usePaschaTokens();
   var lp = useLpStyles();
+  var fs = props.fontScale != null ? props.fontScale : 1;
   var row = props.row;
   var hourAssignments = props.hourAssignments;
   var onSave = props.onSave;
@@ -211,8 +188,8 @@ var LanguagePill = function(props) {
   return (
     <View style={{ position: "relative" }}>
       <TouchableOpacity style={lp.pill} onPress={function() { setOpen(function(v) { return !v; }); }} activeOpacity={0.7}>
-        <Text style={lp.pillTxt}>{langShort(current)}</Text>
-        <Icon name="chevron-down" size={11} color={T2} />
+        <Text style={[lp.pillTxt, tx(13, fs)]}>{langDisplay(current)}</Text>
+        <Icon name="chevron-down" size={16} color={T2} />
       </TouchableOpacity>
       {open && (
         <View style={lp.dropdown}>
@@ -223,7 +200,7 @@ var LanguagePill = function(props) {
                 style={[lp.dropItem, active && lp.dropItemActive]}
                 onPress={function() { onSave(row.slotKey, opt.value); setOpen(false); }}
                 activeOpacity={0.7}>
-                <Text style={[lp.dropTxt, active && lp.dropTxtActive]}>{opt.label}</Text>
+                <Text style={[lp.dropTxt, active && lp.dropTxtActive, tx(15, fs)]}>{opt.label}</Text>
                 {active && <Icon name="check" size={13} color={BLUE} />}
               </TouchableOpacity>
             );
@@ -236,17 +213,17 @@ var LanguagePill = function(props) {
 var useLpStyles = makeStyles(function(t) {
   var { BG, CARD, CARD2, CARD3, SEP, BLUE, BLUEDIM, GREEN, RED, ORANGE, T1, T2, T3, ON, COPTIC_COLOR, COPTIC_BG, COPTIC_BORDER, COPTIC_TRACK } = paschaTokens(t);
   return {
-  pill:           { flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 8,
-                    paddingVertical: 4, borderRadius: 8, backgroundColor: CARD2, borderWidth: 1, borderColor: SEP },
-  pillTxt:        { fontSize: 10, fontWeight: "700", color: T2, letterSpacing: 0.5 },
-  dropdown:       { position: "absolute", top: 30, right: 0, zIndex: 100, backgroundColor: CARD,
+  pill:           { flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 10,
+                    minHeight: 36, borderRadius: 8, backgroundColor: CARD2, borderWidth: 1, borderColor: SEP },
+  pillTxt:        { color: T2 },
+  dropdown:       { position: "absolute", top: "100%", right: 0, zIndex: 100, backgroundColor: CARD,
                     borderRadius: 12, borderWidth: 1, borderColor: SEP, paddingVertical: 4, minWidth: 120,
                     ...Platform.select({ ios: { shadowColor: t.shadow, shadowOffset: { width: 0, height: 4 },
                     shadowOpacity: 0.4, shadowRadius: 12 }, android: { elevation: 8 } }) },
   dropItem:       { flexDirection: "row", alignItems: "center", justifyContent: "space-between",
                     paddingHorizontal: 14, paddingVertical: 10 },
   dropItemActive: { backgroundColor: BLUEDIM },
-  dropTxt:        { fontSize: 14, color: T2, fontWeight: "500" },
+  dropTxt:        { color: T2, fontWeight: "500" },
   dropTxtActive:  { color: BLUE, fontWeight: "600" },
 };
 });
@@ -279,10 +256,7 @@ var ProphecyCopticToggle = function(props) {
   return (
     <View style={pct.row}>
       <View style={pct.labelRow}>
-        <View style={pct.alphaBox}>
-          <Text style={[pct.alpha, { fontSize: sf(10, fs), lineHeight: sf(10, fs) }]}>{"ⲁ"}</Text>
-        </View>
-        <Text style={[pct.label, tx(11, fs)]}>Read in Coptic</Text>
+        <Text style={[pct.label, tx(14, fs)]}>Read in Coptic</Text>
       </View>
       <Switch
         value={enabled}
@@ -296,56 +270,36 @@ var ProphecyCopticToggle = function(props) {
 var usePctStyles = makeStyles(function(t) {
   var { BG, CARD, CARD2, CARD3, SEP, BLUE, BLUEDIM, GREEN, RED, ORANGE, T1, T2, T3, ON, COPTIC_COLOR, COPTIC_BG, COPTIC_BORDER, COPTIC_TRACK } = paschaTokens(t);
   return {
-  row:      { flexDirection: "row", justifyContent: "space-between", alignItems: "center",
-              paddingVertical: 3, paddingHorizontal: 8, marginTop: 8, marginBottom: 6,
-              borderRadius: 9, backgroundColor: t.isDark ? "rgba(255,255,255,0.05)" : t.fill,
-              borderWidth: 1, borderColor: t.isDark ? "rgba(255, 255, 255, 0.06)" : t.border },
+  row:      { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginTop: 8 },
   labelRow: { flexDirection: "row", alignItems: "center", flex: 1, marginRight: 8, gap: 6 },
-  alphaBox: { width: 22, height: 22, borderRadius: 6, backgroundColor: t.isDark ? "rgba(255,255,255,0.03)" : t.fill,
-              borderWidth: 1, borderColor: t.isDark ? "rgba(255,255,255,0.2)" : t.borderStrong,
-              justifyContent: "center", alignItems: "center", flexShrink: 0 },
-  alpha:    { fontWeight: "600", color: T3, textAlign: "center", textAlignVertical: "center", includeFontPadding: false },
   label:    { color: T2, fontWeight: "400", flex: 1 },
-  toggle:   { transform: [{ scaleX: 0.88 }, { scaleY: 0.88 }], marginRight: 8 },
+  toggle:   { transform: [{ scaleX: 0.88 }, { scaleY: 0.88 }], },
 };
 });
 
 // ── Gospel grid ───────────────────────────────────────────────────────────────
 var GospelGrid = function(props) {
-  var { T3, AVATAR_BG, THEME } = usePaschaTokens();
   var gg = useGgStyles();
   var rows = props.rows;
   var hourAssignments = props.hourAssignments;
   var onOpenPicker = props.onOpenPicker;
   var fs = props.fontScale != null ? props.fontScale : 1;
-  var meta = readingMetaFor(THEME.isDark).gospels;
   return (
     <View style={gg.grid}>
       {rows.map(function(row) {
         var assignee = hourAssignments[row.slotKey];
         return (
-          <TouchableOpacity key={row.slotKey} style={gg.cell}
+          <TouchableOpacity key={row.slotKey} style={[gg.cell, fs >= 1.4 && gg.cellWide]}
             onPress={function() { onOpenPicker(row); }} activeOpacity={0.7}>
             <View style={gg.cellTop}>
-              <View style={[gg.numBadge, { backgroundColor: meta.color + "22" }]}>
-                <Text style={[gg.numTxt, { color: meta.color }]}>{row.index + 1}</Text>
-              </View>
+              <Text style={[gg.numTxt, tx(13, fs)]}>{(row.index + 1) + "."}</Text>
               <View style={{ flex: 1 }}>
-                <Text style={[gg.ref, tx(12, fs)]} numberOfLines={1}>{row.refText}</Text>
-                {!!row.location && <Text style={[gg.loc, tx(10, fs)]} numberOfLines={2}>{row.location}</Text>}
+                <Text style={[gg.ref, tx(13, fs)]}>{row.refText}</Text>
+                {!!row.location && <Text style={[gg.loc, tx(12, fs)]}>{row.location}</Text>}
               </View>
             </View>
-            {assignee ? (
-              <View style={gg.assigneeRow}>
-                <Avatar uid={assignee.uid} size={18} showBorder={false} style={AVATAR_BG} />
-                <Text style={[gg.assigneeName, tx(11, fs)]} numberOfLines={1}>{assignee.name}</Text>
-              </View>
-            ) : (
-              <View style={gg.unassignedRow}>
-                <Icon name="account-plus-outline" size={12} color={T3} />
-                <Text style={[gg.unassignedTxt, tx(11, fs)]}>Assign</Text>
-              </View>
-            )}
+            <PaschaReaders readers={assignee ? [assignee] : []} empty="Assign" fontScale={fs}
+              textStyle={[gg.reader, tx(14, fs)]} emptyStyle={gg.readerNone} />
           </TouchableOpacity>
         );
       })}
@@ -358,14 +312,12 @@ var useGgStyles = makeStyles(function(t) {
   grid:          { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 },
   cell:          { width: "48%", backgroundColor: CARD2, borderRadius: 12, padding: 10, gap: 6 },
   cellTop:       { flexDirection: "row", alignItems: "flex-start", gap: 8 },
-  numBadge:      { width: 24, height: 24, borderRadius: 7, justifyContent: "center", alignItems: "center", flexShrink: 0 },
-  numTxt:        { fontSize: 11, fontWeight: "800" },
-  ref:           { fontSize: 12, color: T1, fontWeight: "600", lineHeight: 16 },
-  loc:           { fontSize: 10, color: T3, marginTop: 2, lineHeight: 14 },
-  assigneeRow:   { flexDirection: "row", alignItems: "center", gap: 6 },
-  assigneeName:  { fontSize: 11, fontWeight: "600", color: GREEN, flex: 1 },
-  unassignedRow: { flexDirection: "row", alignItems: "center", gap: 4 },
-  unassignedTxt: { fontSize: 11, color: T3 },
+  cellWide:      { width: "100%" },
+  numTxt:        { fontWeight: "600", color: T2 },
+  ref:           { color: T1, fontWeight: "600" },
+  loc:           { color: T2, marginTop: 2 },
+  reader:        { color: T1 },
+  readerNone:    { color: BLUE },
 };
 });
 
@@ -373,6 +325,7 @@ var useGgStyles = makeStyles(function(t) {
 var HourModal = function(props) {
   var { BLUE, GREEN, RED, T1, T2, T3, COPTIC_COLOR, COPTIC_BG, AVATAR_BG, THEME, SHEET_TINT } = usePaschaTokens();
   var hm = useHmStyles();
+  var isDark = useTheme().isDark;
   var pmS = usePmSStyles();
   props = props || {};
   var visible = !!props.visible;
@@ -381,6 +334,7 @@ var HourModal = function(props) {
   var deacons = props.deacons;
   var congregation = props.congregation;
   var loadingUsers = props.loadingUsers;
+  var readerTally = props.readerTally;
   var onSaveReading = props.onSaveReading;
   var onSavePsalmReaders = props.onSavePsalmReaders;
   var onSaveLanguage = props.onSaveLanguage;
@@ -394,6 +348,7 @@ var HourModal = function(props) {
 
   var sheet = useSheetPresentation(640);
   var screenH = sheet.height;
+  var insets = useSafeAreaInsets();
 
   // single-reader picker state
   var _pickerSlot = useState(null); var pickerSlot = _pickerSlot[0]; var setPickerSlot = _pickerSlot[1];
@@ -429,13 +384,22 @@ var HourModal = function(props) {
   var inPsalmPicker = !!psalmRow;
   var inAnyPicker   = inPicker || inPsalmPicker;
 
+  // People already typed in by hand this week sit among the members, so they
+  // can be picked again and their count is visible.
+  var everyone = useMemo(function() {
+    var manualPeople = readerTally.manual;
+    if (manualPeople.length === 0) return congregation;
+    return congregation.concat(manualPeople)
+      .sort(function(a, b) { return a.name.localeCompare(b.name); });
+  }, [congregation, readerTally]);
+
   var pickerSource = useMemo(function() {
-    var list = tab === "deacons" ? deacons : congregation;
+    var list = tab === "deacons" ? deacons : everyone;
     if (!q) return list;
     // `q.toLowerCase()` was inside the predicate, so it ran once per candidate.
     var needle = q.toLowerCase();
     return list.filter(function(u) { return u.name.toLowerCase().includes(needle); });
-  }, [tab, deacons, congregation, q]);
+  }, [tab, deacons, everyone, q]);
 
 
   useEffect(function() {
@@ -456,7 +420,7 @@ var HourModal = function(props) {
       var map = {};
       var keys = new Set();
       (hourAssignments[psalmReadersKey(directRow)] || []).forEach(function(r) {
-        var k = r.uid || r.name;
+        var k = readerKey(r);
         keys.add(k);
         map[k] = r;
       });
@@ -526,7 +490,7 @@ var HourModal = function(props) {
   }, [inAnyPicker]);
 
   var togglePsalm = function(item) {
-    var k = item.uid || item.name;
+    var k = readerKey(item);
     setPsalmSelected(function(prev) {
       var next = new Set(prev);
       if (next.has(k)) {
@@ -548,21 +512,21 @@ var HourModal = function(props) {
   // mounted unconditionally with visible={!!hourOpen}, so opening any hour hit
   // it. togglePsalm only closes over stable setters, so it moves up with them.
   var handlePickerToggle = useCallback(function(item, on) {
+    // The banner for the person picked needs the room the keyboard takes.
+    Keyboard.dismiss();
     setSel(on ? null : item);
   }, []);
 
   var renderPickerRow = useCallback(function(ri) {
     var item = ri.item;
-    var on = sel != null
-      ? (sel.uid ? sel.uid === item.uid : sel.name === item.name)
-      : false;
+    var on = sel != null && readerKey(sel) === readerKey(item);
     return <PickerRow item={item} on={on} onToggle={handlePickerToggle} showPhoto={ri.index < photoBudget}
-      index={ri.index} onPhotoShown={handlePhotoShown} />;
-  }, [sel, handlePickerToggle, photoBudget, handlePhotoShown]);
+      tally={readerTallyFor(readerTally, item)} showRole={tab === "all"} fontScale={fs} index={ri.index} onPhotoShown={handlePhotoShown} />;
+  }, [sel, handlePickerToggle, photoBudget, handlePhotoShown, readerTally, tab, fs]);
 
   var renderPsalmRow = useCallback(function(ri) {
     var item = ri.item;
-    var k = item.uid || item.name;
+    var k = readerKey(item);
     var on = psalmSelected.has(k);
     return (
       <PsalmPickerRow
@@ -570,12 +534,15 @@ var HourModal = function(props) {
         on={on}
         atMax={psalmSelected.size >= MAX_PSALM_READERS && !on}
         onToggle={togglePsalm}
+        tally={readerTallyFor(readerTally, item)}
+        showRole={tab === "all"}
+        fontScale={fs}
         showPhoto={ri.index < photoBudget}
         index={ri.index}
         onPhotoShown={handlePhotoShown}
       />
     );
-  }, [psalmSelected, togglePsalm, photoBudget, handlePhotoShown]);
+  }, [psalmSelected, togglePsalm, photoBudget, handlePhotoShown, readerTally, tab, fs]);
 
   if (!visible || !hour) return null;
 
@@ -602,13 +569,6 @@ var HourModal = function(props) {
   var hasGospelGrid = gospelGridRows.length > 0;
   var firstGospelGridSlotKey = hasGospelGrid ? gospelGridRows[0].slotKey : null;
 
-  var rowLabel = function(row) {
-    var meta = readingMetaFor(THEME.isDark)[row.rKey] || { label: row.rKey };
-    if (row.rKey === "homily")     return "Homily \u2014 " + (row.author || row.refText);
-    if (row.rKey === "exposition") return "Exposition";
-    return row.index != null ? (meta.label + " " + (row.index + 1)) : meta.label;
-  };
-
   // single-reader picker ───
   var openPicker = function(row) {
     setSel(hourAssignments[row.slotKey] || null);
@@ -621,13 +581,25 @@ var HourModal = function(props) {
   };
   var commitPicker = function() { onSaveReading(hour.id, pickerSlot, sel != null ? sel : null); closePicker(); };
 
+  var currentReader = pickerSlot ? (hourAssignments[pickerSlot] || null) : null;
+  var selIsCurrent  = sel != null && currentReader != null && readerKey(sel) === readerKey(currentReader);
+  var removeReader  = function() {
+    Alert.alert("Remove " + currentReader.name + "?", "This reading will have no reader.", [
+      { text: "Cancel", style: "cancel" },
+      { text: "Remove", style: "destructive", onPress: function() {
+        onSaveReading(hour.id, pickerSlot, null);
+        closePicker();
+      } },
+    ]);
+  };
+
   // psalm (multi) picker ───
   var openPsalmPicker = function(row) {
     var currentReaders = hourAssignments[psalmReadersKey(row)] || [];
     var map = {};
     var keys = new Set();
     currentReaders.forEach(function(r) {
-      var k = r.uid || r.name;
+      var k = readerKey(r);
       keys.add(k);
       map[k] = r;
     });
@@ -644,7 +616,7 @@ var HourModal = function(props) {
     var name = manual.trim();
     if (!name || psalmSelected.size >= MAX_PSALM_READERS) return;
     var item = { uid: "m_" + Date.now(), name: name, isManual: true };
-    var k = item.uid;
+    var k = readerKey(item);
     setPsalmSelected(function(prev) { return new Set(Array.from(prev).concat([k])); });
     setPsalmSelectedMap(function(m) { return Object.assign({}, m, { [k]: item }); });
     setManual("");
@@ -658,40 +630,19 @@ var HourModal = function(props) {
     closePsalmPicker();
   };
 
-  var pickerMeta  = pickerRow_ != null
-    ? (readingMetaFor(THEME.isDark)[pickerRow_.rKey] || { label: pickerRow_.rKey, icon: "book-outline", color: T2 })
-    : null;
-  var pickerColor    = pickerMeta != null ? pickerMeta.color : T2;
   var isCopticPicker = pickerRow_ != null && pickerRow_.isCoptic === true;
 
   var pickerLabel = "";
   if (pickerRow_ != null) {
-    if (pickerRow_.rKey === "homily") {
-      pickerLabel = "Homily \u2014 " + (pickerRow_.author || pickerRow_.refText);
-    } else if (pickerRow_.rKey === "exposition") {
-      pickerLabel = "Exposition";
-    } else if (pickerRow_.index != null) {
-      pickerLabel = pickerMeta.label + " " + (pickerRow_.index + 1);
-    } else {
-      pickerLabel = pickerMeta != null ? pickerMeta.label : "";
-    }
+    pickerLabel = readingRowText(pickerRow_, hourAssignments).title
+      + (pickerRow_.rKey === "homily" ? " (" + (pickerRow_.author || pickerRow_.refText) + ")" : "");
   }
 
-  var psalmMeta  = psalmRow != null
-    ? (readingMetaFor(THEME.isDark)[psalmRow.rKey] || { label: psalmRow.rKey, icon: "music-note", color: T2 })
-    : null;
-  var psalmLabel = "";
-  if (psalmRow != null) {
-    psalmLabel = psalmRow.index != null
-      ? (psalmMeta.label + " " + (psalmRow.index + 1))
-      : psalmMeta.label;
-  }
+  var psalmLabel = psalmRow != null ? readingRowText(psalmRow, hourAssignments).title : "";
   var psalmSelectedList = Object.values(psalmSelectedMap);
 
   // The Coptic switch takes a row above the list on prophecies that have one.
   var pickerHasCoptic      = pickerRow_ != null && pickerRow_.rKey === "prophecies" && pickerRow_.hasCopticOption;
-  var pickerScrollMax      = sheetMax - (sel != null ? 330 : 270) - (pickerHasCoptic ? 56 : 0);
-  var psalmPickerScrollMax = sheetMax - (psalmSelectedList.length > 0 ? 340 : 280);
 
   return (
     <Modal visible={visible} animationType={sheet.animationType} transparent onRequestClose={onClose} statusBarTranslucent
@@ -702,7 +653,9 @@ var HourModal = function(props) {
           onPress={inPicker ? closePicker : inPsalmPicker ? closePsalmPicker : onClose}
         />
         <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"}
-          style={[hm.kav, sheet.center]} pointerEvents="box-none">
+          // With the keyboard up the sheet fills all the space above it, so keep
+          // that space clear of the clock and the Dynamic Island.
+          style={[hm.kav, sheet.center, !sheet.wide && { paddingTop: insets.top }]} pointerEvents="box-none">
           <GlassSurface sheet tint={SHEET_TINT} style={[hm.sheet, sheet.card, { maxHeight: sheetMax }]}>
             {!sheet.wide && <View style={hm.handle} />}
 
@@ -733,15 +686,13 @@ var HourModal = function(props) {
                   onScroll={function(e) { bodyScrollYRef.current = e != null && e.nativeEvent ? e.nativeEvent.contentOffset.y : 0; }}
                   keyboardShouldPersistTaps="handled">
                   {rows.map(function(row, i) {
-                    var meta        = readingMetaFor(THEME.isDark)[row.rKey] || { label: row.rKey, icon: "book-outline", color: T2 };
                     var assignable  = isAssignableSlot(row.rKey);
                     var isPsalm     = isPsalmSlot(row.rKey);
-                    var isExp       = row.rKey === "exposition";
                     var isGospelLoc = (row.rKey === "gospel" || row.rKey === "gospels") && row.location;
                     var isFirstGospelGrid = firstGospelGridSlotKey != null && row.slotKey === firstGospelGridSlotKey;
                     var isCopticRow = row.isCoptic === true;
                     var assignee    = !isPsalm ? (hourAssignments[row.slotKey] || null) : null;
-                    var label       = rowLabel(row);
+                    var text        = readingRowText(row, hourAssignments);
                     var readers     = isPsalm ? (hourAssignments[psalmReadersKey(row)] || []) : [];
 
                     if (isGospelLoc && !isFirstGospelGrid) return null;
@@ -756,33 +707,22 @@ var HourModal = function(props) {
                     return (
                       <Pressable key={row.slotKey} onPress={openRow} disabled={openRow == null}
                         style={function(state) {
-                          return [hm.readingBlock, isCopticRow && hm.readingBlockCoptic,
+                          return [hm.readingBlock,
                             i === rows.length - 1 && { borderBottomWidth: 0 },
                             state.pressed && hm.readingBlockPressed];
                         }}>
                         <View style={hm.readingTop}>
-                          <View style={[hm.readingIcon, { backgroundColor: isCopticRow ? COPTIC_BG : meta.color + "22" }]}>
-                            <Icon name={meta.icon} size={15} color={isCopticRow ? COPTIC_COLOR : meta.color} />
-                          </View>
                           <View style={{ flex: 1 }}>
-                            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                              <Text style={[hm.readingLabel, { color: isCopticRow ? COPTIC_COLOR : meta.color }, tx(10, fs)]}>
-                                {isFirstGospelGrid ? "Gospels" : label}
-                              </Text>
-                              {isCopticRow && (
-                                <View style={hm.copticBadge}>
-                                  <Text style={hm.copticBadgeTxt}>COPTIC</Text>
-                                </View>
-                              )}
-                            </View>
+                            <Text style={[hm.readingLabel, { color: readingColor(row, isDark) }, tx(16, fs)]}>
+                              {isFirstGospelGrid ? "Gospels" : text.title}
+                              {isCopticRow && <Text style={hm.readingLang}> (Coptic)</Text>}
+                            </Text>
                             {isFirstGospelGrid
                               ? <Text style={[hm.readingRef, tx(14, fs)]}>12 stations</Text>
-                              : (row.rKey === "homily" || isExp)
-                                ? null
-                                : !!row.refText && <Text style={[hm.readingRef, tx(14, fs)]}>{row.refText}</Text>
+                              : !!text.subtitle && <Text style={[hm.readingRef, tx(14, fs)]}>{text.subtitle}</Text>
                             }
                           </View>
-                          <LanguagePill row={row} hourAssignments={hourAssignments}
+                          <LanguagePill fontScale={fs} row={row} hourAssignments={hourAssignments}
                             onSave={function(slotKey, lang) { onSaveLanguage(hour.id, slotKey, lang); }} />
                         </View>
 
@@ -792,26 +732,14 @@ var HourModal = function(props) {
                         )}
                         {!isFirstGospelGrid && isPsalm && (
                           <PsalmReadersRow readers={readers}
-                            label={"Assign " + label.toLowerCase() + " readers"}
                             fontScale={fs}
                             onOpen={function() { openPsalmPicker(row); }} />
                         )}
                         {!isFirstGospelGrid && !isPsalm && assignable && (
                           <TouchableOpacity onPress={function() { openPicker(row); }} activeOpacity={0.7}
-                            style={[hm.assignBtn, assignee && hm.assignBtnFilled]}>
-                            {assignee ? (
-                              <>
-                                <Avatar uid={assignee.uid} size={28} showBorder={false} style={AVATAR_BG} />
-                                <Text style={[hm.assignedName, tx(14, fs)]} numberOfLines={1}>{assignee.name}</Text>
-                                <Icon name="pencil-outline" size={14} color={T2} />
-                              </>
-                            ) : (
-                              <>
-                                <Icon name="account-plus-outline" size={16} color={T2} />
-                                <Text style={[hm.unassignedTxt, tx(14, fs)]}>Assign reader</Text>
-                                <Icon name="chevron-right" size={14} color={T3} />
-                              </>
-                            )}
+                            style={hm.assignBtn}>
+                            <PaschaReaders readers={assignee ? [assignee] : []} empty="Assign reader" fontScale={fs}
+                              textStyle={[hm.assignTxt, tx(15, fs)]} emptyStyle={hm.assignTxtNone} />
                           </TouchableOpacity>
                         )}
                         {row.rKey === "prophecies" && row.hasCopticOption && (
@@ -836,18 +764,15 @@ var HourModal = function(props) {
                   <TouchableOpacity style={hm.backBtn} onPress={closePicker} activeOpacity={0.7}>
                     <Icon name={directRow != null ? "close" : "arrow-left"} size={19} color={T1} />
                   </TouchableOpacity>
-                  <View style={[hm.pickerIconBox, { backgroundColor: isCopticPicker ? COPTIC_BG : pickerColor + "22" }]}>
-                    <Icon name={pickerMeta.icon} size={17} color={isCopticPicker ? COPTIC_COLOR : pickerColor} />
-                  </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={[hm.pickerType, { color: isCopticPicker ? COPTIC_COLOR : pickerColor }]}>
-                      {pickerLabel}{isCopticPicker ? "  \u2022  Coptic" : ""}
+                    <Text style={[hm.pickerType, { color: readingColor(pickerRow_, isDark) }, tx(18, fs)]}>
+                      {pickerLabel}{isCopticPicker ? " (Coptic)" : ""}
                     </Text>
                     {!!pickerRow_.refText && pickerRow_.rKey !== "homily" && pickerRow_.rKey !== "exposition" && (
-                      <Text style={hm.pickerRef} numberOfLines={1}>{pickerRow_.refText}</Text>
+                      <Text style={[hm.pickerRef, tx(14, fs)]}>{pickerRow_.refText}</Text>
                     )}
                     {!!pickerRow_.location && (
-                      <Text style={hm.pickerRef} numberOfLines={1}>{pickerRow_.location}</Text>
+                      <Text style={[hm.pickerRef, tx(14, fs)]}>{pickerRow_.location}</Text>
                     )}
                   </View>
                 </View>
@@ -861,21 +786,8 @@ var HourModal = function(props) {
                     />
                   </View>
                 )}
-                {sel != null && (
-                  <View style={hm.selBanner}>
-                    <Avatar uid={sel.uid} user={sel} size={44} showBorder={false} style={AVATAR_BG} />
-                    <View style={{ flex: 1, marginLeft: 12 }}>
-                      <Text style={hm.selName}>{sel.name}</Text>
-                      <Text style={hm.selSub}>
-                        {sel.isDeacon ? "Deacon" : sel.isManual ? "Manual entry" : "Member"}
-                      </Text>
-                    </View>
-                    <TouchableOpacity onPress={function() { setSel(null); }}
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                      <Icon name="close-circle" size={20} color={RED} />
-                    </TouchableOpacity>
-                  </View>
-                )}
+                {!manualOpen && (
+                <>
                 <View style={hm.seg}>
                   <View style={[hm.segSlider, tab === "all" && { left: "50%" }]} />
                   {[["deacons", "Deacons"], ["all", "All Members"]].map(function(pair) {
@@ -883,14 +795,14 @@ var HourModal = function(props) {
                     return (
                       <TouchableOpacity key={k} onPress={function() { setTab(k); setQ(""); }}
                         style={hm.segBtn} activeOpacity={0.8}>
-                        <Text style={[hm.segTxt, tab === k && hm.segTxtOn]}>{l}</Text>
+                        <Text style={[hm.segTxt, tab === k && hm.segTxtOn, tx(14, fs)]}>{l}</Text>
                       </TouchableOpacity>
                     );
                   })}
                 </View>
                 <View style={hm.searchRow}>
                   <Icon name="magnify" size={16} color={T3} />
-                  <TextInput style={hm.searchIn} placeholder="Search..." placeholderTextColor={THEME.isDark ? THEME.placeholder : T3} keyboardAppearance={THEME.keyboardAppearance}
+                  <TextInput style={[hm.searchIn, { fontSize: sf(16, fs) }]} placeholder="Search by name" placeholderTextColor={THEME.isDark ? THEME.placeholder : T3} keyboardAppearance={THEME.keyboardAppearance}
                     value={q} onChangeText={setQ} returnKeyType="search" />
                   {q.length > 0 && (
                     <TouchableOpacity onPress={function() { setQ(""); }}
@@ -905,16 +817,18 @@ var HourModal = function(props) {
                       {...LIST_PERF}
                       data={pickerSource}
                       keyExtractor={pickerKeyExtractor}
-                      style={[hm.pickerList, { maxHeight: pickerScrollMax }]}
+                      style={hm.pickerList}
                       keyboardShouldPersistTaps="handled"
                       showsVerticalScrollIndicator
                       ListEmptyComponent={PickerEmpty}
                       renderItem={renderPickerRow}
                     />
                 }
+                </>
+                )}
                 {manualOpen ? (
                   <View style={hm.manualBox}>
-                    <TextInput style={hm.manualIn} placeholder="Full name..." placeholderTextColor={THEME.isDark ? THEME.placeholder : T3} keyboardAppearance={THEME.keyboardAppearance}
+                    <TextInput style={[hm.manualIn, { fontSize: sf(16, fs) }]} placeholder="Full name" placeholderTextColor={THEME.isDark ? THEME.placeholder : T3} keyboardAppearance={THEME.keyboardAppearance}
                       value={manual} onChangeText={setManual} autoFocus returnKeyType="done"
                       onSubmitEditing={function() {
                         var n = manual.trim();
@@ -923,10 +837,16 @@ var HourModal = function(props) {
                           setManual(""); setManualOpen(false);
                         }
                       }} />
+                    {readerTallyFor(readerTally, { name: manual }) != null && (
+                      <View style={hm.manualTally}>
+                        <Text style={[hm.tallyNone, tx(14, fs)]}>{manual.trim() + " already has"}</Text>
+                        <ReaderTally tally={readerTallyFor(readerTally, { name: manual })} fontScale={fs} />
+                      </View>
+                    )}
                     <View style={hm.manualBtns}>
                       <TouchableOpacity style={hm.mCancel}
                         onPress={function() { setManualOpen(false); setManual(""); }}>
-                        <Text style={hm.mCancelTxt}>Cancel</Text>
+                        <Text style={[hm.mCancelTxt, tx(15, fs)]}>Cancel</Text>
                       </TouchableOpacity>
                       <TouchableOpacity style={hm.mAdd} onPress={function() {
                         var n = manual.trim();
@@ -935,25 +855,30 @@ var HourModal = function(props) {
                           setManual(""); setManualOpen(false);
                         }
                       }}>
-                        <Text style={hm.mAddTxt}>Add</Text>
+                        <Text style={[hm.mAddTxt, tx(15, fs)]}>Add</Text>
                       </TouchableOpacity>
                     </View>
                   </View>
                 ) : (
                   <TouchableOpacity style={hm.addManual}
                     onPress={function() { setManualOpen(true); }} activeOpacity={0.7}>
-                    <Icon name="account-plus-outline" size={16} color={BLUE} />
-                    <Text style={hm.addManualTxt}>Add name manually</Text>
+                    <Text style={[hm.addManualTxt, tx(15, fs)]}>Type a name instead</Text>
                   </TouchableOpacity>
                 )}
-                <View style={hm.pickerFooter}>
-                  <TouchableOpacity style={[hm.saveBtn, sel == null && hm.saveBtnClear]}
-                    onPress={commitPicker} activeOpacity={0.8}>
-                    <Text style={[hm.saveBtnTxt, sel == null && { color: RED }]}>
-                      {sel != null ? ("Assign  " + sel.name) : "Clear Assignment"}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
+                {!manualOpen && sel != null && !selIsCurrent && (
+                  <View style={hm.pickerFooter}>
+                    <TouchableOpacity style={hm.saveBtn} onPress={commitPicker} activeOpacity={0.8}>
+                      <Text style={[hm.saveBtnTxt, tx(16, fs)]}>{"Assign " + sel.name}</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+                {!manualOpen && currentReader != null && (sel == null || selIsCurrent) && (
+                  <View style={hm.pickerFooter}>
+                    <TouchableOpacity style={hm.removeBtn} onPress={removeReader} activeOpacity={0.7}>
+                      <Text style={[hm.removeBtnTxt, tx(16, fs)]}>{"Remove " + currentReader.name}</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
               </>
             )}
 
@@ -964,35 +889,34 @@ var HourModal = function(props) {
                   <TouchableOpacity style={hm.backBtn} onPress={closePsalmPicker} activeOpacity={0.7}>
                     <Icon name={directRow != null ? "close" : "arrow-left"} size={19} color={T1} />
                   </TouchableOpacity>
-                  <View style={[hm.pickerIconBox, { backgroundColor: psalmMeta.color + "22" }]}>
-                    <Icon name={psalmMeta.icon || "music-note"} size={17} color={psalmMeta.color} />
-                  </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={[hm.pickerType, { color: psalmMeta.color }]}>{psalmLabel}</Text>
+                    <Text style={[hm.pickerType, { color: readingColor(psalmRow, isDark) }, tx(18, fs)]}>{psalmLabel}</Text>
                     {!!psalmRow.refText && (
-                      <Text style={hm.pickerRef} numberOfLines={1}>{psalmRow.refText}</Text>
+                      <Text style={[hm.pickerRef, tx(14, fs)]}>{psalmRow.refText}</Text>
                     )}
                   </View>
                   <View style={pmS.counter}>
-                    <Text style={pmS.counterTxt}>{psalmSelected.size + "/" + MAX_PSALM_READERS}</Text>
+                    <Text style={[pmS.counterTxt, tx(14, fs)]}>{psalmSelected.size + " of " + MAX_PSALM_READERS}</Text>
                   </View>
                 </View>
                 {psalmSelectedList.length > 0 && (
                   <ScrollView horizontal showsHorizontalScrollIndicator={false}
                     style={pmS.chipScroll} contentContainerStyle={pmS.chipRow}>
                     {psalmSelectedList.map(function(r) {
-                      var k = r.uid || r.name;
+                      var k = readerKey(r);
                       return (
                         <TouchableOpacity key={k} style={pmS.chip}
                           onPress={function() { togglePsalm(r); }} activeOpacity={0.7}>
                           <Avatar uid={r.uid} user={r} size={20} showBorder={false} style={AVATAR_BG} />
-                          <Text style={pmS.chipName} numberOfLines={1}>{r.name}</Text>
+                          <Text style={[pmS.chipName, tx(14, fs)]} numberOfLines={1}>{r.name}</Text>
                           <Icon name="close-circle" size={14} color={T2} />
                         </TouchableOpacity>
                       );
                     })}
                   </ScrollView>
                 )}
+                {!manualOpen && (
+                <>
                 <View style={hm.seg}>
                   <View style={[hm.segSlider, tab === "all" && { left: "50%" }]} />
                   {[["deacons", "Deacons"], ["all", "All Members"]].map(function(pair) {
@@ -1000,14 +924,14 @@ var HourModal = function(props) {
                     return (
                       <TouchableOpacity key={k} onPress={function() { setTab(k); setQ(""); }}
                         style={hm.segBtn} activeOpacity={0.8}>
-                        <Text style={[hm.segTxt, tab === k && hm.segTxtOn]}>{l}</Text>
+                        <Text style={[hm.segTxt, tab === k && hm.segTxtOn, tx(14, fs)]}>{l}</Text>
                       </TouchableOpacity>
                     );
                   })}
                 </View>
                 <View style={hm.searchRow}>
                   <Icon name="magnify" size={16} color={T3} />
-                  <TextInput style={hm.searchIn} placeholder="Search..." placeholderTextColor={THEME.isDark ? THEME.placeholder : T3} keyboardAppearance={THEME.keyboardAppearance}
+                  <TextInput style={[hm.searchIn, { fontSize: sf(16, fs) }]} placeholder="Search by name" placeholderTextColor={THEME.isDark ? THEME.placeholder : T3} keyboardAppearance={THEME.keyboardAppearance}
                     value={q} onChangeText={setQ} returnKeyType="search" />
                   {q.length > 0 && (
                     <TouchableOpacity onPress={function() { setQ(""); }}
@@ -1022,46 +946,55 @@ var HourModal = function(props) {
                       {...LIST_PERF}
                       data={pickerSource}
                       keyExtractor={pickerKeyExtractor}
-                      style={[hm.pickerList, { maxHeight: psalmPickerScrollMax }]}
+                      style={hm.pickerList}
                       keyboardShouldPersistTaps="handled"
                       showsVerticalScrollIndicator
                       ListEmptyComponent={PickerEmpty}
                       renderItem={renderPsalmRow}
                     />
                 }
+                </>
+                )}
                 {manualOpen ? (
                   <View style={hm.manualBox}>
-                    <TextInput style={hm.manualIn} placeholder="Full name..." placeholderTextColor={THEME.isDark ? THEME.placeholder : T3} keyboardAppearance={THEME.keyboardAppearance}
+                    <TextInput style={[hm.manualIn, { fontSize: sf(16, fs) }]} placeholder="Full name" placeholderTextColor={THEME.isDark ? THEME.placeholder : T3} keyboardAppearance={THEME.keyboardAppearance}
                       value={manual} onChangeText={setManual} autoFocus returnKeyType="done"
                       onSubmitEditing={addPsalmManual} />
+                    {readerTallyFor(readerTally, { name: manual }) != null && (
+                      <View style={hm.manualTally}>
+                        <Text style={[hm.tallyNone, tx(14, fs)]}>{manual.trim() + " already has"}</Text>
+                        <ReaderTally tally={readerTallyFor(readerTally, { name: manual })} fontScale={fs} />
+                      </View>
+                    )}
                     <View style={hm.manualBtns}>
                       <TouchableOpacity style={hm.mCancel}
                         onPress={function() { setManualOpen(false); setManual(""); }}>
-                        <Text style={hm.mCancelTxt}>Cancel</Text>
+                        <Text style={[hm.mCancelTxt, tx(15, fs)]}>Cancel</Text>
                       </TouchableOpacity>
                       <TouchableOpacity style={hm.mAdd} onPress={addPsalmManual}>
-                        <Text style={hm.mAddTxt}>Add</Text>
+                        <Text style={[hm.mAddTxt, tx(15, fs)]}>Add</Text>
                       </TouchableOpacity>
                     </View>
                   </View>
                 ) : psalmSelected.size < MAX_PSALM_READERS && (
                   <TouchableOpacity style={hm.addManual}
                     onPress={function() { setManualOpen(true); }} activeOpacity={0.7}>
-                    <Icon name="account-plus-outline" size={16} color={BLUE} />
-                    <Text style={hm.addManualTxt}>Add name manually</Text>
+                    <Text style={[hm.addManualTxt, tx(15, fs)]}>Type a name instead</Text>
                   </TouchableOpacity>
                 )}
+                {(psalmSelected.size > 0 || (hourAssignments[psalmReadersKey(psalmRow)] || []).length > 0) && (
                 <View style={hm.pickerFooter}>
                   <TouchableOpacity
-                    style={[hm.saveBtn, psalmSelected.size === 0 && hm.saveBtnClear]}
+                    style={psalmSelected.size === 0 ? hm.removeBtn : hm.saveBtn}
                     onPress={commitPsalm} activeOpacity={0.8}>
-                    <Text style={[hm.saveBtnTxt, psalmSelected.size === 0 && { color: RED }]}>
+                    <Text style={[psalmSelected.size === 0 ? hm.removeBtnTxt : hm.saveBtnTxt, tx(16, fs)]}>
                       {psalmSelected.size === 0
-                        ? "Clear Readers"
-                        : ("Confirm " + psalmSelected.size + " Reader" + (psalmSelected.size > 1 ? "s" : ""))}
+                        ? "Remove all readers"
+                        : ("Save " + psalmSelected.size + (psalmSelected.size > 1 ? " readers" : " reader"))}
                     </Text>
                   </TouchableOpacity>
                 </View>
+                )}
               </>
             )}
 
@@ -1091,43 +1024,29 @@ var useHmStyles = makeStyles(function(t) {
   trackFill:          { height: 2, backgroundColor: BLUE, borderRadius: 2 },
   body:               { paddingHorizontal: 20, paddingBottom: 16 },
   readingBlock:       { paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: SEP },
-  readingBlockCoptic: { backgroundColor: "rgba(245,158,11,0.03)" },
   // Bleeds past the body's 20pt inset so the highlight spans the sheet.
   readingBlockPressed: { backgroundColor: t.isDark ? "rgba(255,255,255,0.05)" : t.fill, marginHorizontal: -20, paddingHorizontal: 20 },
-  readingTop:         { flexDirection: "row", gap: 12, marginBottom: 10, alignItems: "flex-start" },
-  readingIcon:        { width: 32, height: 32, borderRadius: 9, justifyContent: "center",
-                        alignItems: "center", flexShrink: 0 },
-  readingLabel:       { fontSize: 10, fontWeight: "800", letterSpacing: 0.8,
-                        textTransform: "uppercase", marginBottom: 4 },
-  readingRef:         { fontSize: 14, color: T1, lineHeight: 20 },
-  copticBadge:        { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5,
-                        backgroundColor: COPTIC_BG, borderWidth: 1, borderColor: COPTIC_BORDER },
-  copticBadgeTxt:     { fontSize: 9, fontWeight: "800", color: COPTIC_COLOR, letterSpacing: 0.5 },
-  assignBtn:          { flexDirection: "row", alignItems: "center", gap: 10, backgroundColor: CARD2,
-                        borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10 },
-  assignBtnFilled:    { backgroundColor: "rgba(48,209,88,0.08)", borderWidth: 1,
-                        borderColor: "rgba(48,209,88,0.2)" },
-  assignedName:       { flex: 1, fontSize: 14, color: GREEN, fontWeight: "600" },
-  unassignedTxt:      { flex: 1, fontSize: 14, color: T2 },
+  readingTop:         { flexDirection: "row", gap: 12, marginBottom: 8, alignItems: "flex-start" },
+  readingLabel:       { fontWeight: "600", color: T1 },
+  readingLang:        { fontWeight: "400", color: T2 },
+  readingRef:         { color: T2 },
+  assignBtn:          { minHeight: 44, justifyContent: "center", backgroundColor: CARD2,
+                        borderRadius: 10, paddingHorizontal: 14, paddingVertical: 8 },
+  assignTxt:          { color: T1 },
+  assignTxtNone:      { color: BLUE },
   pickerHdr:          { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 20,
                         paddingTop: 16, paddingBottom: 14, borderBottomWidth: 1, borderBottomColor: SEP },
   backBtn:            { width: 36, height: 36, borderRadius: 18, backgroundColor: CARD2,
                         justifyContent: "center", alignItems: "center" },
-  pickerIconBox:      { width: 36, height: 36, borderRadius: 10, justifyContent: "center", alignItems: "center" },
-  pickerType:         { fontSize: 17, fontWeight: "700" },
-  pickerRef:          { fontSize: 12, color: T2, marginTop: 2 },
+  pickerType:         { fontWeight: "700", color: T1 },
+  pickerRef:          { color: T2, marginTop: 2 },
   pickerCoptic:       { marginHorizontal: 20, marginTop: 6 },
-  selBanner:          { flexDirection: "row", alignItems: "center", marginHorizontal: 20, marginTop: 14,
-                        marginBottom: 2, borderRadius: 16, padding: 14, backgroundColor: BLUEDIM,
-                        borderWidth: 1, borderColor: "rgba(10,132,255,0.25)" },
-  selName:            { fontSize: 15, fontWeight: "700", color: T1 },
-  selSub:             { fontSize: 12, color: T2, marginTop: 2 },
   seg:                { flexDirection: "row", marginHorizontal: 20, marginTop: 14, backgroundColor: CARD2,
                         borderRadius: 12, padding: 3, position: "relative" },
   segSlider:          { position: "absolute", top: 3, bottom: 3, left: 3, width: "50%",
                         backgroundColor: CARD3, borderRadius: 10 },
   segBtn:             { flex: 1, paddingVertical: 9, alignItems: "center", zIndex: 1 },
-  segTxt:             { fontSize: 13, fontWeight: "600", color: T3 },
+  segTxt:             { fontSize: 13, fontWeight: "600", color: T2 },
   segTxtOn:           { color: T1 },
   searchRow:          { flexDirection: "row", alignItems: "center", backgroundColor: CARD2,
                         borderRadius: 11, paddingHorizontal: 12, marginHorizontal: 20,
@@ -1135,27 +1054,28 @@ var useHmStyles = makeStyles(function(t) {
   searchIn:           { flex: 1, color: T1, fontSize: 14, paddingVertical: 11, marginLeft: 8 },
   center:             { height: 100, justifyContent: "center", alignItems: "center" },
   empty:              { textAlign: "center", color: T3, fontSize: 14, paddingVertical: 24 },
-  pRow:               { flexDirection: "row", alignItems: "center", padding: 10, borderRadius: 13,
-                        marginBottom: 6, backgroundColor: CARD2,
-                        borderWidth: 1, borderColor: t.isDark ? "transparent" : t.borderStrong },
-  pRowOn:             { backgroundColor: BLUEDIM, borderWidth: 1, borderColor: "rgba(10,132,255,0.25)" },
-  pRowName:           { fontSize: 14, color: T1, fontWeight: "500" },
+  pRow:               { flexDirection: "row", alignItems: "center", paddingVertical: 10,
+                        borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: SEP },
+  pRowOn:             { backgroundColor: BLUEDIM },
+  pRowName:           { color: T1, fontWeight: "600" },
+  pRowRole:           { color: T2, fontWeight: "400" },
   // Hoisted out of the JSX, where they were fresh object literals every render.
   pRowBody:           { flex: 1, marginLeft: 12 },
   pAvatarStub:        { width: 38, height: 38, borderRadius: 19, justifyContent: "center", alignItems: "center" },
   pRowAtMax:          { opacity: 0.4 },
   pickerList:         { paddingHorizontal: 20 },
-  pRowTag:            { fontSize: 9, color: BLUE, fontWeight: "800", marginTop: 2, letterSpacing: 0.6 },
+  tally:              { color: T1, marginTop: 1 },
+  tallyNone:          { color: T2, marginTop: 1 },
   radio:              { width: 22, height: 22, borderRadius: 11, borderWidth: 2, borderColor: T3,
                         justifyContent: "center", alignItems: "center" },
   radioOn:            { borderColor: BLUE },
   radioDot:           { width: 10, height: 10, borderRadius: 5, backgroundColor: BLUE },
-  addManual:          { flexDirection: "row", alignItems: "center", gap: 8, marginHorizontal: 20,
-                        marginTop: 4, marginBottom: 8, padding: 13, borderRadius: 12, backgroundColor: BLUEDIM_SOLID },
-  addManualTxt:       { fontSize: 14, fontWeight: "500", color: BLUE },
+  addManual:          { marginHorizontal: 20, paddingVertical: 14 },
+  addManualTxt:       { color: BLUE },
   manualBox:          { marginHorizontal: 20, marginTop: 6, marginBottom: 8 },
   manualIn:           { backgroundColor: CARD2, borderRadius: 11, paddingHorizontal: 14,
                         paddingVertical: 12, color: T1, fontSize: 14, marginBottom: 8 },
+  manualTally:        { marginBottom: 10 },
   manualBtns:         { flexDirection: "row", gap: 8 },
   mCancel:            { flex: 1, paddingVertical: 12, borderRadius: 11, backgroundColor: CARD2, alignItems: "center" },
   mCancelTxt:         { fontSize: 14, fontWeight: "600", color: T2 },
@@ -1163,7 +1083,8 @@ var useHmStyles = makeStyles(function(t) {
   mAddTxt:            { fontSize: 14, fontWeight: "700", color: ON },
   pickerFooter:       { paddingHorizontal: 20, paddingTop: 10, borderTopWidth: 1, borderTopColor: SEP },
   saveBtn:            { backgroundColor: BLUE, paddingVertical: 15, borderRadius: 14, alignItems: "center" },
-  saveBtnClear:       { backgroundColor: REDDIM_SOLID, borderWidth: 1, borderColor: "rgba(255,69,58,0.2)" },
+  removeBtn:          { paddingVertical: 14, alignItems: "center" },
+  removeBtnTxt:       { fontWeight: "600", color: RED },
   saveBtnTxt:         { fontSize: 15, fontWeight: "700", color: ON },
 };
 });
@@ -1171,14 +1092,13 @@ var useHmStyles = makeStyles(function(t) {
 var usePmSStyles = makeStyles(function(t) {
   var { BG, CARD, CARD2, CARD3, SEP, BLUE, BLUEDIM, GREEN, RED, ORANGE, T1, T2, T3, ON, COPTIC_COLOR, COPTIC_BG, COPTIC_BORDER, COPTIC_TRACK } = paschaTokens(t);
   return {
-  counter:    { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 10, backgroundColor: CARD2 },
-  counterTxt: { fontSize: 13, fontWeight: "700", color: T2 },
-  chipScroll: { maxHeight: 48, marginHorizontal: 20, marginBottom: 4 },
+  counter:    { paddingHorizontal: 4 },
+  counterTxt: { color: T2 },
+  chipScroll: { flexGrow: 0, flexShrink: 0, marginHorizontal: 20, marginTop: 10 },
   chipRow:    { flexDirection: "row", gap: 6, alignItems: "center" },
-  chip:       { flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: "rgba(48,209,88,0.1)",
-                borderWidth: 1, borderColor: "rgba(48,209,88,0.25)", borderRadius: 20,
-                paddingVertical: 5, paddingHorizontal: 10 },
-  chipName:   { fontSize: 13, fontWeight: "600", color: GREEN, maxWidth: 100 },
+  chip:       { flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: CARD2,
+                borderRadius: 10, paddingVertical: 8, paddingHorizontal: 10 },
+  chipName:   { color: T1 },
   checkbox:   { width: 22, height: 22, borderRadius: 6, borderWidth: 2, borderColor: T3,
                 justifyContent: "center", alignItems: "center" },
   checkboxOn: { backgroundColor: BLUE, borderColor: BLUE },
@@ -1191,36 +1111,18 @@ var DayTabBar = function(props) {
   var allDays = props.allDays;
   var selectedId = props.selectedId;
   var easterDate = props.easterDate;
-  var schedule = props.schedule;
   var onSelect = props.onSelect;
   var fs = props.fontScale != null ? props.fontScale : 1;
   var gutter = props.gutter != null ? props.gutter : 12;
-  var scrollRef = useRef(null);
-  var tabLayouts = useRef({});
-  // The bar's own width, not the screen's: they differ on iPad, and the screen
-  // width read at mount is wrong after a rotation.
-  var _barW = useState(0); var barW = _barW[0]; var setBarW = _barW[1];
+  var { barProps, tabLayout } = useCenteredTab(selectedId);
 
-  useEffect(function() {
-    if (!selectedId || !scrollRef.current || !barW) return;
-    var layout = tabLayouts.current[selectedId];
-    if (!layout) return;
-    var centeredX = layout.x - (barW / 2) + (layout.width / 2);
-    scrollRef.current.scrollTo({ x: Math.max(0, centeredX), animated: true });
-  }, [selectedId, barW]);
-
-  var labelType = tx(11, fs);
-  var dateType  = tx(9, fs);
+  var labelType = tx(14, fs);
+  var dateType  = tx(12, fs);
 
   return (
-    <ScrollView ref={scrollRef} horizontal showsHorizontalScrollIndicator={false}
-      onLayout={function(e) { setBarW(e.nativeEvent.layout.width); }}
+    <ScrollView {...barProps} horizontal showsHorizontalScrollIndicator={false}
       contentContainerStyle={[dt.content, { paddingHorizontal: gutter }]} style={dt.bar}>
       {allDays.map(function(day) {
-        var ds = schedule[day.id] || {};
-        var prog = dayProgress(day, ds);
-        var complete = prog.total > 0 && prog.filled === prog.total;
-        var started  = prog.filled > 0 && !complete;
         var active   = day.id === selectedId;
         var dateStr  = easterDate
           ? new Date(new Date(easterDate).setDate(new Date(easterDate).getDate() + day.easterOffset))
@@ -1229,9 +1131,8 @@ var DayTabBar = function(props) {
         return (
           <TouchableOpacity key={day.id}
             onPress={function() { onSelect(day.id); }}
-            onLayout={function(e) { tabLayouts.current[day.id] = e.nativeEvent.layout; }}
+            onLayout={tabLayout(day.id)}
             style={[dt.tab, { minWidth: Math.round(66 * fs) }, active && dt.tabActive]} activeOpacity={0.75}>
-            <View style={[dt.dot, complete ? dt.dotGreen : started ? dt.dotBlue : dt.dotGray]} />
             {/*
               One line, shrinking to fit: the tab used to be a fixed 58pt box
               around a two-line label, so on Large the date fell out the bottom.
@@ -1262,14 +1163,10 @@ var useDtStyles = makeStyles(function(t) {
                  backgroundColor: CARD, alignItems: "center", justifyContent: "center",
                  borderWidth: 1, borderColor: "transparent" },
   tabActive:   { backgroundColor: BLUEDIM, borderColor: "rgba(10,132,255,0.35)" },
-  dot:         { width: 5, height: 5, borderRadius: 2.5, marginBottom: 4 },
-  dotGray:     { backgroundColor: T3 },
-  dotBlue:     { backgroundColor: BLUE },
-  dotGreen:    { backgroundColor: GREEN },
   label:       { fontWeight: "600", color: T2, textAlign: "center" },
   labelActive: { color: BLUE },
-  date:        { color: T3, marginTop: 1 },
-  dateActive:  { color: "rgba(10,132,255,0.7)" },
+  date:        { color: T2 },
+  dateActive:  { color: BLUE },
 };
 });
 
@@ -1303,6 +1200,45 @@ var PickerAvatar = function(props) {
   );
 };
 
+// How many readings someone already has, each type in its own color.
+var ReaderTally = function(props) {
+  var { THEME } = usePaschaTokens();
+  var hm = useHmStyles();
+  var tally = props.tally;
+  var size = tx(14, props.fontScale);
+  if (!tally) return <Text style={[hm.tallyNone, size]}>No readings yet</Text>;
+  var metas = readingMetaFor(THEME.isDark);
+  return (
+    <Text style={[hm.tally, size]}>
+      {tally.total + (tally.total === 1 ? " reading: " : " readings: ")}
+      {tallyTypes(tally).map(function(type, i) {
+        return (
+          <Text key={type.label}>
+            {i > 0 ? ", " : ""}
+            <Text style={{ color: metas[type.rKey].color }}>{type.count + " " + type.label}</Text>
+          </Text>
+        );
+      })}
+    </Text>
+  );
+};
+
+// Name and count, shared by both pickers.
+var PickerPerson = function(props) {
+  var hm = useHmStyles();
+  var item = props.item;
+  var role = !props.showRole ? null : item.isDeacon ? "deacon" : item.isManual ? "typed in" : null;
+  return (
+    <View style={hm.pRowBody}>
+      <Text style={[hm.pRowName, tx(16, props.fontScale)]}>
+        {item.name.trim()}
+        {role != null && <Text style={hm.pRowRole}>{" (" + role + ")"}</Text>}
+      </Text>
+      <ReaderTally tally={props.tally} fontScale={props.fontScale} />
+    </View>
+  );
+};
+
 var PickerRow = React.memo(function(props) {
   var hm = useHmStyles();
   var item = props.item, on = props.on;
@@ -1310,10 +1246,7 @@ var PickerRow = React.memo(function(props) {
     <TouchableOpacity style={[hm.pRow, on && hm.pRowOn]}
       onPress={function() { props.onToggle(item, on); }} activeOpacity={0.65}>
       <PickerAvatar item={item} showPhoto={props.showPhoto} index={props.index} onPhotoShown={props.onPhotoShown} />
-      <View style={hm.pRowBody}>
-        <Text style={hm.pRowName}>{item.name}</Text>
-        {item.isDeacon && <Text style={hm.pRowTag}>DEACON</Text>}
-      </View>
+      <PickerPerson item={item} tally={props.tally} showRole={props.showRole} fontScale={props.fontScale} />
       <View style={[hm.radio, on && hm.radioOn]}>
         {on && <View style={hm.radioDot} />}
       </View>
@@ -1333,10 +1266,7 @@ var PsalmPickerRow = React.memo(function(props) {
       onPress={function() { if (!atMax) props.onToggle(item); }}
       activeOpacity={0.65}>
       <PickerAvatar item={item} showPhoto={props.showPhoto} index={props.index} onPhotoShown={props.onPhotoShown} />
-      <View style={hm.pRowBody}>
-        <Text style={hm.pRowName}>{item.name}</Text>
-        {item.isDeacon && <Text style={hm.pRowTag}>DEACON</Text>}
-      </View>
+      <PickerPerson item={item} tally={props.tally} showRole={props.showRole} fontScale={props.fontScale} />
       <View style={[pmS.checkbox, on && pmS.checkboxOn]}>
         {on && <Icon name="check" size={13} color={ON} />}
       </View>
@@ -1345,225 +1275,74 @@ var PsalmPickerRow = React.memo(function(props) {
 });
 PsalmPickerRow.displayName = "PsalmPickerRow";
 
-var pickerKeyExtractor = function(i) { return i.uid || i.name; };
+var pickerKeyExtractor = readerKey;
 var PickerEmpty = function() {
   var hm = useHmStyles(); return <Text style={hm.empty}>No results</Text>; };
 
 var HourTile = React.memo(function(props) {
-  var { BLUE, GREEN, T2, COPTIC_COLOR, THEME } = usePaschaTokens();
   var ht = useHtStyles();
   var hour = props.hour;
   var hourAssignments = props.hourAssignments;
-  var dayId = props.dayId;
-  var deacons = props.deacons;
-  var congregation = props.congregation;
-  var loadingUsers = props.loadingUsers;
-  var onSaveReading = props.onSaveReading;
-  var onSavePsalmReaders = props.onSavePsalmReaders;
-  var onSaveLanguage = props.onSaveLanguage;
-  var onSaveCopticToggle = props.onSaveCopticToggle;
   var onOpenHour = props.onOpenHour;
   var onOpenReading = props.onOpenReading;
   var fs = props.fontScale != null ? props.fontScale : 1;
-
-  var rows = expandReadings(hour, hourAssignments);
-  if (hour) {
-    var hasReadings = !!hour.readings;
-    var readingKeys = hasReadings ? Object.keys(hour.readings).filter(k => hour.readings[k]) : [];
-    if (rows.length === 0) {
-      console.warn("HourTile [" + hour.id + "]: No rows from expandReadings. readings=" + hasReadings + 
-        ", non-null reading keys=[" + readingKeys.join(", ") + "]" +
-        ", hour keys=[" + Object.keys(hour).join(", ") + "]");
-    }
-  }
-  var assignableRows = rows.filter(function(r) { return isAssignableSlot(r.rKey) || isPsalmSlot(r.rKey); });
-  var counts         = countSlots(hour, hourAssignments);
-  var total          = counts.total;
-  var filled         = counts.filled;
-  var complete       = total > 0 && filled === total;
-  var started        = filled > 0 && !complete;
-  var pctVal         = total > 0 ? filled / total : 0;
-  var statusColor    = complete ? GREEN : started ? BLUE : (THEME.isDark ? "rgba(255,255,255,0.1)" : THEME.fillStrong);
-
-  var rowDisplayLabel = function(row) {
-    var meta = readingMetaFor(THEME.isDark)[row.rKey] || { label: row.rKey };
-    if (row.rKey === "homily")     return "Homily \u2014 " + (row.author || row.refText);
-    if (row.rKey === "exposition") return "Exposition";
-    return row.index != null ? (meta.label + " " + (row.index + 1)) : meta.label;
-  };
-
-  var nameType  = tx(16, fs);
-  var smallType = tx(11, fs);
-  var typeType  = tx(12, fs);
-  var valueType = tx(13, fs);
-  var badgeType = tx(9, fs);
-  var iconSize  = Math.round(15 * fs);
-  var avatarSize = Math.round(24 * fs);
+  var rows = expandReadings(hour, hourAssignments)
+    .filter(function(r) { return isAssignableSlot(r.rKey) || isPsalmSlot(r.rKey); });
+  var counts   = countSlots(hour, hourAssignments);
+  var complete = counts.total > 0 && counts.filled === counts.total;
+  var refType   = tx(13, fs);
 
   return (
     <TouchableOpacity onPress={function() { if (onOpenHour) onOpenHour(hour); }} activeOpacity={0.72}
       style={props.style}>
      <GlassSurface style={[ht.tile, ht.tileFill]} interactive>
-      {/* Status runs the full height of the card instead of a stub beside the title. */}
-      <View style={[ht.accent, complete ? ht.accentDone : started ? ht.accentPartial : ht.accentEmpty]} />
       <View style={ht.titleRow}>
-        <Text style={[ht.name, nameType]} numberOfLines={2}>{hour.label}</Text>
-        {complete
-          ? <View style={ht.pill}>
-              <Icon name="check" size={Math.round(11 * fs)} color={GREEN} />
-              <Text style={[ht.pillTxt, { color: GREEN }, smallType]}>Done</Text>
-            </View>
-          : started
-            ? <View style={[ht.pill, ht.pillPartial]}>
-                <Text style={[ht.pillTxt, { color: BLUE }, smallType]}>{filled + "/" + total}</Text>
-              </View>
-            : null
-        }
+        <Text style={[ht.name, tx(17, fs)]}>{hour.label}</Text>
+        <Text style={[ht.count, complete && ht.countDone, refType]}>
+          {complete ? "All assigned" : (counts.filled + " of " + counts.total)}
+        </Text>
       </View>
-      <View style={ht.barRow}>
-        <View style={ht.track}>
-          <View style={[ht.trackFill, { flex: pctVal, backgroundColor: statusColor }]} />
-          <View style={{ flex: 1 - pctVal }} />
-        </View>
-        <Text style={[ht.pct, smallType]}>{Math.round(pctVal * 100) + "%"}</Text>
-      </View>
-      <View style={ht.readingList}>
-        {assignableRows.map(function(row, i) {
-          var meta      = readingMetaFor(THEME.isDark)[row.rKey] || { label: row.rKey, icon: "book-outline", color: T2 };
-          var isPsalm   = isPsalmSlot(row.rKey);
-          var isCoptic  = row.isCoptic === true;
-          var readers   = isPsalm ? (hourAssignments[psalmReadersKey(row)] || []) : [];
-          var assignee  = !isPsalm ? (hourAssignments[row.slotKey] || null) : null;
-          var typeLabel = rowDisplayLabel(row);
-          var isLast    = i === assignableRows.length - 1;
-          var lang      = (!isCoptic && !isPsalm && hasLanguagePicker(row.rKey))
-            ? langShort(effectiveLanguage(row, hourAssignments))
-            : null;
-          var accent    = isCoptic ? COPTIC_COLOR : meta.color;
-          return (
-            <Pressable key={row.slotKey}
-              onPress={function() { if (onOpenReading) onOpenReading(hour, row); }}
-              style={function(state) {
-                return [ht.rRow, !isLast && ht.rRowBorder, isCoptic && ht.rRowCoptic, state.pressed && ht.rRowPressed];
-              }}>
-              {/*
-                Two lines on the left — what the reading is, then its reference —
-                and who reads it on the right. The reference used to share one
-                line with the reader and vanish once someone was assigned; this
-                keeps both and needs far less width, which is what lets the
-                cards sit two or three across on an iPad.
-              */}
-              <View style={ht.rLeft}>
-                <Icon name={meta.icon} size={iconSize} color={accent} style={ht.rIcon} />
-                <View style={ht.rLabelCol}>
-                  <View style={ht.rTypeRow}>
-                    <Text style={[ht.rType, { color: accent }, typeType]} numberOfLines={1}>{typeLabel}</Text>
-                    {lang != null ? (
-                      <View style={ht.langBadge}><Text style={[ht.langBadgeTxt, badgeType]}>{lang}</Text></View>
-                    ) : isCoptic ? (
-                      <View style={ht.copticBadge}><Text style={[ht.copticBadgeTxt, badgeType]}>COPTIC</Text></View>
-                    ) : null}
-                  </View>
-                  {!!row.refText && row.rKey !== "homily" && row.rKey !== "exposition" && (
-                    <Text style={[ht.rRef, valueType]} numberOfLines={1}>{row.refText}</Text>
-                  )}
-                </View>
-              </View>
-              {isPsalm && readers.length > 0 ? (
-                <View style={ht.assigneeRow}>
-                  <View style={ht.avatarStack}>
-                    {readers.slice(0, 3).map(function(r, idx) {
-                      return (
-                        <Avatar key={r.uid || r.name || idx} uid={r.uid} size={avatarSize}
-                          style={[ht.stackedAvatar, idx > 0 && { marginLeft: -Math.round(avatarSize * 0.35) }]} />
-                      );
-                    })}
-                  </View>
-                  <Text style={[ht.assigneeName, valueType]} numberOfLines={1}>
-                    {readers.length === 1 ? readers[0].name : (readers.length + " readers")}
-                  </Text>
-                </View>
-              ) : assignee != null ? (
-                <View style={ht.assigneeRow}>
-                  <Avatar uid={assignee.uid} size={avatarSize} style={ht.stackedAvatar} />
-                  <Text style={[ht.assigneeName, isCoptic && { color: COPTIC_COLOR }, valueType]} numberOfLines={1}>
-                    {assignee.name}
-                  </Text>
-                </View>
-              ) : (
-                <View style={ht.assignChip}>
-                  <Icon name="account-plus-outline" size={Math.round(13 * fs)} color={BLUE} />
-                  <Text style={[ht.assignChipTxt, smallType]} numberOfLines={1}>Assign</Text>
-                </View>
-              )}
-            </Pressable>
-          );
-        })}
-      </View>
+      {rows.map(function(row) {
+        var text    = readingRowText(row, hourAssignments);
+        var readers = readersOf(row, hourAssignments);
+        var names   = readers.map(function(r) { return r.name.trim(); }).join(", ");
+        return (
+          <Pressable key={row.slotKey}
+            onPress={function() { if (onOpenReading) onOpenReading(hour, row); }}
+            accessibilityRole="button"
+            accessibilityLabel={text.title + (text.langTag ? ", " + text.langTag : "") + ", " + text.subtitle
+              + ", " + (names || "no reader yet")}
+            style={function(state) { return state.pressed && ht.rowPressed; }}>
+            <PaschaReadingRow row={row} hourAssignments={hourAssignments} readers={readers}
+              empty="Assign" emptyStyle={ht.assign} fontScale={fs} />
+          </Pressable>
+        );
+      })}
      </GlassSurface>
     </TouchableOpacity>
   );
 });
 
 var useHtStyles = makeStyles(function(t) {
-  var { BG, CARD, CARD2, CARD3, SEP, BLUE, BLUEDIM, GREEN, RED, ORANGE, T1, T2, T3, ON, COPTIC_COLOR, COPTIC_BG, COPTIC_BORDER, COPTIC_TRACK } = paschaTokens(t);
+  var { CARD, SEP, BLUE, GREEN, T1, T2 } = paschaTokens(t);
   return {
-  // One inset (PAD) for the title, the bar and the rows, so they share a left
-  // edge. They used to be indented 0, 14 and 14 inside a 14pt-padded card.
-  tileFill:       { flexGrow: 1 },
-  tile:           { backgroundColor: CARD, borderRadius: 16, borderWidth: 1, borderColor: SEP,
-                    overflow: "hidden", paddingVertical: 14, paddingLeft: 18, paddingRight: 16 },
-  accent:         { position: "absolute", left: 0, top: 0, bottom: 0, width: 3 },
-  accentDone:     { backgroundColor: GREEN },
-  accentPartial:  { backgroundColor: BLUE },
-  accentEmpty:    { backgroundColor: t.isDark ? "rgba(255,255,255,0.08)" : t.fillStrong },
-  titleRow:       { flexDirection: "row", alignItems: "center", gap: 10 },
-  name:           { fontWeight: "700", color: T1, flex: 1, letterSpacing: -0.2 },
-  pill:           { flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 9,
-                    paddingVertical: 2, borderRadius: 20, backgroundColor: "rgba(48,209,88,0.1)",
-                    borderWidth: 1, borderColor: "rgba(48,209,88,0.28)" },
-  pillPartial:    { backgroundColor: "rgba(10,132,255,0.12)", borderColor: "rgba(10,132,255,0.3)" },
-  pillTxt:        { fontWeight: "700" },
-  barRow:         { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 10, marginBottom: 6 },
-  track:          { flex: 1, flexDirection: "row", height: 3, borderRadius: 2, backgroundColor: CARD2, overflow: "hidden" },
-  trackFill:      { borderRadius: 2 },
-  pct:            { fontWeight: "700", color: T2, minWidth: 34, textAlign: "right" },
-  readingList:    { borderTopWidth: 1, borderTopColor: t.isDark ? "rgba(255,255,255,0.05)" : t.border },
-  rRow:           { flexDirection: "row", alignItems: "center", justifyContent: "space-between",
-                    gap: 12, paddingVertical: 10 },
-  rRowBorder:     { borderBottomWidth: 1, borderBottomColor: t.isDark ? "rgba(255,255,255,0.04)" : t.border },
-  // Bleeds the tint to the card edges while the content keeps the shared inset.
-  rRowCoptic:     { backgroundColor: "rgba(245,158,11,0.05)", marginLeft: -18, marginRight: -16,
-                    paddingLeft: 18, paddingRight: 16 },
-  rLeft:          { flexDirection: "row", alignItems: "flex-start", gap: 9, flex: 1 },
-  rIcon:          { marginTop: 1 },
-  rLabelCol:      { flex: 1, gap: 1 },
-  rTypeRow:       { flexDirection: "row", alignItems: "center", gap: 6 },
-  rType:          { fontWeight: "700", flexShrink: 1 },
-  langBadge:      { paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: CARD2 },
-  langBadgeTxt:   { fontWeight: "700", color: T3, letterSpacing: 0.3 },
-  copticBadge:    { paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: COPTIC_BG,
-                    borderWidth: 1, borderColor: COPTIC_BORDER },
-  copticBadgeTxt: { fontWeight: "700", color: COPTIC_COLOR, letterSpacing: 0.3 },
-  rRef:           { color: T2 },
-  // Same bleed as the Coptic tint, so the press highlight spans the card.
-  rRowPressed:    { backgroundColor: t.isDark ? "rgba(255,255,255,0.06)" : t.fill, marginLeft: -18, marginRight: -16,
-                    paddingLeft: 18, paddingRight: 16 },
-  assignChip:     { flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 8,
-                    paddingVertical: 3, borderRadius: 12, backgroundColor: "rgba(10,132,255,0.12)" },
-  assignChipTxt:  { fontWeight: "700", color: BLUE },
-  // The reader gets up to half the row; a long reading reference on the left
-  // truncates before the name does.
-  assigneeRow:    { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, maxWidth: "50%",
-                    justifyContent: "flex-end" },
-  avatarStack:    { flexDirection: "row" },
-  stackedAvatar:  { borderWidth: 1.5, borderColor: CARD, backgroundColor: CARD2 },
-  assigneeName:   { fontWeight: "600", color: GREEN, flexShrink: 1 },
+  tileFill:     { flexGrow: 1 },
+  tile:         { backgroundColor: CARD, borderRadius: 12, borderWidth: 1, borderColor: SEP,
+                  overflow: "hidden", paddingHorizontal: 14, paddingTop: 12, paddingBottom: 4 },
+  titleRow:     { flexDirection: "row", alignItems: "baseline", gap: 10, paddingBottom: 8 },
+  name:         { fontWeight: "700", color: T1, flex: 1 },
+  count:        { color: T2 },
+  countDone:    { color: GREEN },
+  // Bleeds to the card edges so the press highlight spans the card.
+  rowPressed:   { backgroundColor: t.isDark ? "rgba(255,255,255,0.06)" : t.fill, marginHorizontal: -14, paddingHorizontal: 14 },
+  // Blue means "tap here" and nothing else on this card.
+  assign:       { color: BLUE },
 };
 });
 
 // ── Settings sheet ────────────────────────────────────────────────────────────
 var SettingsSheet = function(props) {
+  var fs = props.fontScale != null ? props.fontScale : 1;
   var { BLUE, BLUEDIM, GREEN, RED, T2, T3, THEME, SHEET_TINT } = usePaschaTokens();
   var ss = useSsStyles();
   var visible = props.visible;
@@ -1615,7 +1394,7 @@ var SettingsSheet = function(props) {
         <GlassSurface sheet tint={SHEET_TINT} style={[ss.sheet, sheet.card, sheet.wide && { maxHeight: sheet.height * 0.86 }]}>
           {!sheet.wide && <View style={ss.handle} />}
           <View style={ss.hdr}>
-            <Text style={ss.hdrTitle}>Settings</Text>
+            <Text style={[ss.hdrTitle, tx(20, fs)]}>Settings</Text>
             <TouchableOpacity style={ss.xBtn} onPress={onClose} activeOpacity={0.7}>
               <Icon name="close" size={17} color={T2} />
             </TouchableOpacity>
@@ -1628,8 +1407,8 @@ var SettingsSheet = function(props) {
                   <Icon name="account-outline" size={19} color={GREEN} />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={ss.label}>My Readings</Text>
-                  <Text style={ss.desc}>{myReadingsVisible ? "Members can see their assignments" : "Hidden from members"}</Text>
+                  <Text style={[ss.label, tx(15, fs)]}>My Readings</Text>
+                  <Text style={[ss.desc, tx(13, fs)]}>{myReadingsVisible ? "Members can see their assignments" : "Hidden from members"}</Text>
                 </View>
                 <Switch
                   value={myReadingsVisible}
@@ -1645,8 +1424,8 @@ var SettingsSheet = function(props) {
                   <Icon name="calendar-text-outline" size={19} color={BLUE} />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={ss.label}>Full Schedule</Text>
-                  <Text style={ss.desc}>{fullScheduleVisible ? "Everyone can see all assignments" : "Hidden from members"}</Text>
+                  <Text style={[ss.label, tx(15, fs)]}>Full Schedule</Text>
+                  <Text style={[ss.desc, tx(13, fs)]}>{fullScheduleVisible ? "Everyone can see all assignments" : "Hidden from members"}</Text>
                 </View>
                 <Switch
                   value={fullScheduleVisible}
@@ -1662,23 +1441,12 @@ var SettingsSheet = function(props) {
                   <Icon name="format-size" size={19} color={THEME.isDark ? "#a78bfa" : "#7C3AED"} />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={ss.label}>Font Size</Text>
-                  <Text style={ss.desc}>{fontSizeScale.charAt(0).toUpperCase() + fontSizeScale.slice(1)}</Text>
+                  <Text style={[ss.label, tx(15, fs)]}>Font Size</Text>
+                  <Text style={[ss.desc, tx(13, fs)]}>{(TEXT_SIZES.find(function(o) { return o.key === fontSizeScale; }) || TEXT_SIZES[1]).label}</Text>
                 </View>
               </View>
               <View style={ss.fontSizeRow}>
-                {["small", "medium", "large"].map(function(size) {
-                  return (
-                    <TouchableOpacity key={size} onPress={function() { onSetFontSize(size); }}
-                      style={[ss.fontSizeBtn, fontSizeScale === size && ss.fontSizeBtnActive]}
-                      activeOpacity={0.7}>
-                      <Text style={[ss.fontSizeBtnTxt, fontSizeScale === size && ss.fontSizeBtnTxtActive,
-                        { fontSize: size === "small" ? 12 : size === "large" ? 16 : 13 }]}>
-                        {size.charAt(0).toUpperCase() + size.slice(1)}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
+                <PaschaTextSize value={fontSizeScale} onChange={onSetFontSize} />
               </View>
             </View>
 
@@ -1688,14 +1456,14 @@ var SettingsSheet = function(props) {
                   <Icon name="calendar-star" size={19} color={BLUE} />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={ss.label}>Easter Sunday</Text>
-                  <Text style={ss.desc}>{easterDate ? calcDate(easterDate, 0) : "Not set \u2014 tap Edit"}</Text>
+                  <Text style={[ss.label, tx(15, fs)]}>Easter Sunday</Text>
+                  <Text style={[ss.desc, tx(13, fs)]}>{easterDate ? calcDate(easterDate, 0) : "Not set \u2014 tap Edit"}</Text>
                 </View>
                 <Pressable style={ss.editBtn} onPress={function() {
                   if (pickerOpen && Platform.OS === "ios") { onDateSave(pickerDate); setPickerOpen(false); }
                   else setPickerOpen(function(v) { return !v; });
                 }}>
-                  <Text style={ss.editTxt}>{pickerOpen ? "Done" : "Edit"}</Text>
+                  <Text style={[ss.editTxt, tx(13, fs)]}>{pickerOpen ? "Done" : "Edit"}</Text>
                 </Pressable>
               </View>
               {pickerOpen && (
@@ -1712,8 +1480,8 @@ var SettingsSheet = function(props) {
                   {keyDays.map(function(kd) {
                     return (
                       <View key={kd.label} style={ss.dateRow}>
-                        <Text style={ss.dateLabel}>{kd.label}</Text>
-                        <Text style={[ss.dateVal, kd.offset === 0 && { color: BLUE, fontWeight: "700" }]}>
+                        <Text style={[ss.dateLabel, tx(13, fs)]}>{kd.label}</Text>
+                        <Text style={[ss.dateVal, kd.offset === 0 && { color: BLUE, fontWeight: "700" }, tx(13, fs)]}>
                           {calcDate(easterDate, kd.offset)}
                         </Text>
                       </View>
@@ -1725,12 +1493,12 @@ var SettingsSheet = function(props) {
 
             <TouchableOpacity style={ss.archivesBtn} onPress={onViewArchives} activeOpacity={0.8}>
               <Icon name="archive-eye-outline" size={18} color={BLUE} />
-              <Text style={ss.archivesBtnTxt}>View Archived Schedules</Text>
+              <Text style={[ss.archivesBtnTxt, tx(15, fs)]}>View Archived Schedules</Text>
               <Icon name="chevron-right" size={15} color={T3} style={{ marginLeft: "auto" }} />
             </TouchableOpacity>
             <TouchableOpacity style={ss.archiveBtn} onPress={onArchivePress} activeOpacity={0.8}>
               <Icon name="archive-outline" size={18} color={RED} />
-              <Text style={ss.archiveTxt}>{"Archive " + year + " Schedule"}</Text>
+              <Text style={[ss.archiveTxt, tx(15, fs)]}>{"Archive " + year + " Schedule"}</Text>
             </TouchableOpacity>
           </ScrollView>
         </GlassSurface>
@@ -1757,10 +1525,6 @@ var useSsStyles = makeStyles(function(t) {
   label:                { fontSize: 15, fontWeight: "600", color: T1 },
   desc:                 { fontSize: 13, color: T2, marginTop: 2 },
   fontSizeRow:          { flexDirection: "row", gap: 10, marginTop: 12 },
-  fontSizeBtn:          { flex: 1, paddingVertical: 9, borderRadius: 10, backgroundColor: CARD, alignItems: "center" },
-  fontSizeBtnActive:    { backgroundColor: "rgba(167,139,250,0.2)", borderWidth: 1, borderColor: "rgba(167,139,250,0.4)" },
-  fontSizeBtnTxt:       { fontSize: 13, fontWeight: "600", color: T2 },
-  fontSizeBtnTxtActive: { color: t.isDark ? "#a78bfa" : "#7C3AED", fontWeight: "700" },
   editBtn:              { paddingHorizontal: 14, paddingVertical: 7, borderRadius: 9, backgroundColor: CARD },
   editTxt:              { fontSize: 13, fontWeight: "600", color: BLUE },
   divider:              { height: 1, backgroundColor: SEP, marginVertical: 12 },
@@ -1888,7 +1652,7 @@ var useArcStyles = makeStyles(function(t) {
 // ── Main ──────────────────────────────────────────────────────────────────────
 export default function PaschaManager() {
   var tabBarInset = useTabBarInset();
-  var { GREEN, ORANGE, T2 } = usePaschaTokens();
+  var { ORANGE, T1 } = usePaschaTokens();
   var mn = useMnStyles();
   var isMounted = useRef(true);
 
@@ -1902,6 +1666,8 @@ export default function PaschaManager() {
   var _assignees = useState({}); var assignees = _assignees[0]; var setAssignees = _assignees[1];
   var _myReadingsVisible = useState(false); var myReadingsVisible = _myReadingsVisible[0]; var setMyReadingsVisible = _myReadingsVisible[1];
   var _fullScheduleVisible = useState(false); var fullScheduleVisible = _fullScheduleVisible[0]; var setFullScheduleVisible = _fullScheduleVisible[1];
+  // The day to open on depends on the Easter date, so wait for it to be read.
+  var _configLoaded = useState(false); var configLoaded = _configLoaded[0]; var setConfigLoaded = _configLoaded[1];
   var _easterDate = useState(null); var easterDate = _easterDate[0]; var setEasterDate = _easterDate[1];
   var _deacons = useState([]); var deacons = _deacons[0]; var setDeacons = _deacons[1];
   var _congregation = useState([]); var congregation = _congregation[0]; var setCongregation = _congregation[1];
@@ -1915,6 +1681,7 @@ export default function PaschaManager() {
   var _fontSizeScale = useState("medium"); var fontSizeScale = _fontSizeScale[0]; var setFontSizeScale = _fontSizeScale[1];
   var _fontSizeMultipliers = useState(DEFAULT_FONT_MULTIPLIERS);
   var fontSizeMultipliers = _fontSizeMultipliers[0]; var setFontSizeMultipliers = _fontSizeMultipliers[1];
+  var _sizeOpen = useState(false); var sizeOpen = _sizeOpen[0]; var setSizeOpen = _sizeOpen[1];
   var _hourOpen = useState(null); var hourOpen = _hourOpen[0]; var setHourOpen = _hourOpen[1];
   var _hourOpenRow = useState(null); var hourOpenRow = _hourOpenRow[0]; var setHourOpenRow = _hourOpenRow[1];
 
@@ -1937,6 +1704,10 @@ export default function PaschaManager() {
     return merged;
   }, [allDays, assignees]);
 
+  var readerTally = useMemo(function() {
+    return buildReaderTally(allDays, schedule, congregation.concat(deacons));
+  }, [allDays, schedule, congregation, deacons]);
+
   var year        = easterDate ? new Date(easterDate).getFullYear() : new Date().getFullYear();
   var selectedDay = selectedId != null ? (daysById[selectedId] || null) : null;
   var activeFontMultiplier = resolvedFontScale(fontSizeScale, fontSizeMultipliers);
@@ -1944,7 +1715,7 @@ export default function PaschaManager() {
   // Live window metrics, so rotating the iPad (or resizing it in Split View)
   // re-lays out the grid instead of keeping the width it mounted with.
   var layout = useResponsiveLayout({ maxContentWidth: 1180 });
-  var gutter = layout.isWide ? layout.gutter : 16;
+  var gutter = layout.isWide ? layout.gutter : 12;
   // How many hour cards fit side by side. A card wants ~290pt at 1x type and
   // grows with the font setting, so a bigger setting gives up a column before
   // its text truncates. With the multipliers in use today (1 / 1.15 / 1.3) an
@@ -1991,14 +1762,19 @@ export default function PaschaManager() {
     var unsubConfig = onSnapshot(
       doc(getFirestore(), "churches", churchId, "pascha", "config"),
       function(doc) {
-        if (!isMounted.current || !doc.exists) return;
+        if (!isMounted.current) return;
+        setConfigLoaded(true);
+        if (!doc.exists) return;
         var d = doc.data();
         setMyReadingsVisible(d.myReadingsVisible != null ? d.myReadingsVisible : false);
         setFullScheduleVisible(d.fullScheduleVisible != null ? d.fullScheduleVisible : false);
         setEasterDate(d.easterDate != null ? d.easterDate : null);
         if (d.fontSizeMultipliers) setFontSizeMultipliers(d.fontSizeMultipliers);
       },
-      function(err) { console.warn("Pascha config listener failed:", err); }
+      function(err) {
+        console.warn("Pascha config listener failed:", err);
+        if (isMounted.current) setConfigLoaded(true);
+      }
     );
     var unsubSchedule = onSnapshot(
       doc(getFirestore(), "churches", churchId, "pascha", "schedule"),
@@ -2121,11 +1897,30 @@ export default function PaschaManager() {
       });
   }, [churchId, year, schedule, easterDate]);
 
+  var changeTextSize = function(size) {
+    setFontSizeScale(size);
+    if (uid) {
+      updateDoc(doc(getFirestore(), "users", uid), { paschaFontSize: size }).catch(function(_err) {});
+    }
+  };
+
+  usePaschaToday({
+    days: allDays,
+    easterDate: easterDate,
+    ready: configLoaded && allDays.length > 0,
+    open: function(dayId) {
+      // An open sheet saves to the selected day, so never switch under it.
+      if (hourOpen) return false;
+      setSelectedId(dayId);
+    },
+  });
+
   var ds = selectedId != null ? (schedule[selectedId] || {}) : {};
+  var dayCounts = selectedDay != null ? dayProgress(selectedDay, ds) : null;
 
   return (
     <View style={mn.container}>
-      {(!ready || !scheduleShell) ? (
+      {(!ready || !scheduleShell || !configLoaded) ? (
         <SkeletonScreen
           variant="cards"
           count={6}
@@ -2133,29 +1928,9 @@ export default function PaschaManager() {
           paddingTop={0}
           paddingHorizontal={0}
           bodyStyle={{ paddingHorizontal: gutter }}
-          // The title is known before any read, so render the real header rather
-          // than shimmering a placeholder that then shifts when data lands.
-          header={
-            <View style={[mn.header, { paddingHorizontal: gutter }]}>
-              <View style={{ flex: 1 }}>
-                <Text style={mn.eyebrow}>{"HOLY WEEK · PASCHA"}</Text>
-                <Text style={[mn.title, tx(28, activeFontMultiplier)]}>Schedule</Text>
-              </View>
-            </View>
-          }
         />
       ) : (
         <>
-          <View style={[mn.header, { paddingHorizontal: gutter }]}>
-            <View style={{ flex: 1 }}>
-              <Text style={mn.eyebrow}>{"HOLY WEEK \u00B7 PASCHA"}</Text>
-              <Text style={[mn.title, tx(28, activeFontMultiplier)]}>Schedule</Text>
-            </View>
-            <TouchableOpacity style={mn.cogBtn} onPress={function() { setSettingsOpen(true); }} activeOpacity={0.7}>
-              <Icon name="cog-outline" size={20} color={T2} />
-            </TouchableOpacity>
-          </View>
-
           {!easterDate && (
             <TouchableOpacity style={[mn.nudge, { marginHorizontal: gutter }]} onPress={function() { setSettingsOpen(true); }} activeOpacity={0.8}>
               <Icon name="alert-circle-outline" size={14} color={ORANGE} />
@@ -2168,45 +1943,40 @@ export default function PaschaManager() {
             allDays={allDays}
             selectedId={selectedId}
             easterDate={easterDate}
-            schedule={schedule}
             onSelect={setSelectedId}
             fontScale={activeFontMultiplier}
             gutter={gutter}
           />
 
-          {selectedDay != null && (
-            <View style={[mn.dayHdr, { paddingHorizontal: gutter }]}>
-              <View style={mn.dayHdrTop}>
-                <View>
-                  <Text style={[mn.dayTitle, tx(20, activeFontMultiplier)]}>{selectedDay.label}</Text>
-                  {easterDate && (
-                    <Text style={[mn.dayDate, tx(12, activeFontMultiplier)]}>{calcDate(easterDate, selectedDay.easterOffset)}</Text>
-                  )}
-                </View>
-              </View>
-              <View style={mn.progRow}>
-                <View style={mn.progTrack}>
-                  {(function() {
-                    var dp = dayProgress(selectedDay, ds);
-                    var pctVal = dp.total > 0 ? Math.round(dp.filled / dp.total * 100) : 0;
-                    var allDone = dp.filled === dp.total && dp.total > 0;
-                    return (
-                      <View style={[mn.progFill, { width: pctVal + "%" }, allDone && { backgroundColor: GREEN }]} />
-                    );
-                  })()}
-                </View>
-                <Text style={[mn.progPct, tx(12, activeFontMultiplier)]}>
-                  {(function() {
-                    var dp = dayProgress(selectedDay, ds);
-                    return dp.total > 0 ? (Math.round(dp.filled / dp.total * 100) + "%") : "0%";
-                  })()}
-                </Text>
-              </View>
-            </View>
-          )}
-
-          <ScrollView showsVerticalScrollIndicator={false}
+          {/* The day title scrolls away with the list, since at the largest text
+              size it fills a third of a phone. Keyed by day so each one opens
+              at the top, with its title showing. */}
+          <ScrollView key={selectedId} showsVerticalScrollIndicator={false}
             contentContainerStyle={[mn.scroll, { paddingHorizontal: gutter, paddingBottom: 48 + tabBarInset }]}>
+            {selectedDay != null && (
+              <View style={mn.dayHdr}>
+                <View style={mn.dayHdrTop}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[mn.dayTitle, tx(20, activeFontMultiplier)]}>{selectedDay.label}</Text>
+                    <Text style={[mn.dayDate, tx(14, activeFontMultiplier)]}>
+                      {(easterDate ? calcDate(easterDate, selectedDay.easterOffset) + ", " : "")
+                        + dayCounts.filled + " of " + dayCounts.total + " assigned"}
+                    </Text>
+                  </View>
+                  <TouchableOpacity style={mn.hdrBtn} onPress={function() { setSizeOpen(function(v) { return !v; }); }}
+                    activeOpacity={0.7} accessibilityRole="button" accessibilityLabel="Text size">
+                    <Text style={mn.hdrBtnTxt} allowFontScaling={false}>Aa</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={mn.hdrBtn} onPress={function() { setSettingsOpen(true); }}
+                    activeOpacity={0.7} accessibilityRole="button" accessibilityLabel="Pascha settings">
+                    <Icon name="cog-outline" size={22} color={T1} />
+                  </TouchableOpacity>
+                </View>
+                {sizeOpen && (
+                  <View style={mn.sizeRow}><PaschaTextSize value={fontSizeScale} onChange={changeTextSize} /></View>
+                )}
+              </View>
+            )}
             {chunk(selectedDay != null ? (selectedDay.hours || []) : [], columns).map(function(rowHours) {
               return (
                 <View key={rowHours[0].id} style={mn.tileRow}>
@@ -2217,15 +1987,7 @@ export default function PaschaManager() {
                         style={mn.tileCell}
                         hour={hour}
                         hourAssignments={ds[hour.id] || {}}
-                        dayId={selectedId}
-                        deacons={deacons}
-                        congregation={congregation}
-                        loadingUsers={loadingUsers}
                         fontScale={activeFontMultiplier}
-                        onSaveReading={function(hourId, slotKey, person) { return saveReading(selectedId, hourId, slotKey, person); }}
-                        onSavePsalmReaders={function(hourId, readersKey, readers) { return savePsalmReaders(selectedId, hourId, readersKey, readers); }}
-                        onSaveLanguage={function(hourId, slotKey, lang) { return saveLanguage(selectedId, hourId, slotKey, lang); }}
-                        onSaveCopticToggle={function(hourId, toggleKey, value) { return saveCopticToggle(selectedId, hourId, toggleKey, value); }}
                         onOpenHour={function(hour) { setHourOpenRow(null); setHourOpen(hour); }}
                         onOpenReading={function(hour, row) { setHourOpenRow(row); setHourOpen(hour); }}
                       />
@@ -2251,6 +2013,7 @@ export default function PaschaManager() {
         deacons={deacons}
         congregation={congregation}
         loadingUsers={loadingUsers}
+        readerTally={readerTally}
         fontScale={activeFontMultiplier}
         onSaveReading={function(hourId, slotKey, person) { return saveReading(selectedId, hourId, slotKey, person); }}
         onSavePsalmReaders={function(hourId, readersKey, readers) { return savePsalmReaders(selectedId, hourId, readersKey, readers); }}
@@ -2266,12 +2029,8 @@ export default function PaschaManager() {
         easterDate={easterDate}
         year={year}
         fontSizeScale={fontSizeScale}
-        onSetFontSize={function(size) {
-          setFontSizeScale(size);
-          if (uid) {
-            updateDoc(doc(getFirestore(), "users", uid), { paschaFontSize: size }).catch(function(_err) {});
-          }
-        }}
+        onSetFontSize={changeTextSize}
+        fontScale={activeFontMultiplier}
         onToggleMyReadings={function(v) { setMyReadingsVisible(v); writeConfig({ myReadingsVisible: v }); }}
         onToggleFullSchedule={function(v) { setFullScheduleVisible(v); writeConfig({ fullScheduleVisible: v }); }}
         onDateSave={function(date) {
@@ -2294,6 +2053,7 @@ export default function PaschaManager() {
       <PaschaArchiveViewer
         visible={archiveViewOpen}
         churchId={churchId}
+        fontScale={activeFontMultiplier}
         onClose={function() { setArchiveViewOpen(false); }}
       />
     </View>
@@ -2305,24 +2065,18 @@ var useMnStyles = makeStyles(function(t) {
   return {
   container:   { flex: 1, backgroundColor: BG },
   loadingWrap: { flex: 1, backgroundColor: BG, justifyContent: "center", alignItems: "center" },
-  header:      { flexDirection: "row", alignItems: "center", paddingTop: 18, paddingBottom: 6 },
-  eyebrow:     { fontSize: 11, fontWeight: "700", color: BLUE, letterSpacing: 1.5, marginBottom: 4 },
-  title:       { fontSize: 28, fontWeight: "800", color: T1, letterSpacing: -0.5 },
-  cogBtn:      { width: 40, height: 40, borderRadius: 20, backgroundColor: CARD,
+  hdrBtn:      { width: 44, height: 44, borderRadius: 22, backgroundColor: CARD,
                  justifyContent: "center", alignItems: "center" },
+  hdrBtnTxt:   { fontSize: 18, fontWeight: "600", color: T1 },
+  sizeRow:     { flexDirection: "row", marginTop: 10 },
   nudge:       { flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 6, padding: 12, borderRadius: 12,
                  backgroundColor: "rgba(255,159,10,0.08)", borderWidth: 1,
                  borderColor: "rgba(255,159,10,0.18)" },
   nudgeTxt:    { flex: 1, fontSize: 13, color: ORANGE, fontWeight: "500" },
-  dayHdr:      { paddingTop: 6, paddingBottom: 12 },
-  dayHdrTop:   { flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between",
-                 marginBottom: 10 },
-  dayTitle:    { fontSize: 20, fontWeight: "800", color: T1, letterSpacing: -0.3 },
-  dayDate:     { fontSize: 12, color: T2, marginTop: 2 },
-  progRow:     { flexDirection: "row", alignItems: "center", gap: 10 },
-  progTrack:   { flex: 1, height: 3, backgroundColor: CARD2, borderRadius: 2, overflow: "hidden" },
-  progFill:    { height: 3, backgroundColor: BLUE, borderRadius: 2 },
-  progPct:     { fontSize: 12, fontWeight: "700", color: T3, minWidth: 36, textAlign: "right" },
+  dayHdr:      { paddingTop: 4, paddingBottom: 10 },
+  dayHdrTop:   { flexDirection: "row", alignItems: "center", gap: 8 },
+  dayTitle:    { fontWeight: "700", color: T1 },
+  dayDate:     { color: T2 },
   scroll:      { paddingBottom: 48, paddingTop: 4 },
   tileRow:     { flexDirection: "row", gap: TILE_GAP, marginBottom: TILE_GAP },
   // flexBasis 0 so every card in a row is the same width whatever its content;

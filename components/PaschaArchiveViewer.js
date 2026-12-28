@@ -1,17 +1,17 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   View, Text, TouchableOpacity, Modal, ScrollView,
-  ActivityIndicator, Platform,
+  Platform,
 } from "react-native";
+import PaschaReadingRow from "./PaschaReadingRow";
 import { makeStyles, useTheme, GlassSurface } from "../theme";
 import Icon from "react-native-vector-icons/MaterialCommunityIcons";
 import { collection, getDocs, getFirestore } from "@react-native-firebase/firestore";
-import Avatar from "./Avatar";
 import { SkeletonCardList } from "./Skeleton";
 import {
   expandReadings, countSlots, dayProgress as dayTotals,
-  isAssignableSlot, isPsalmSlot, hasLanguagePicker, effectiveLanguage, langShort,
-  psalmReadersKey, readingMetaFor,
+  isAssignableSlot, isPsalmSlot,
+   withOldGospelReaders,
 } from "../screens/Pascha/PaschaReadingUtils";
 import { DAY_SHORT_LABELS } from "../screens/Pascha/DayConstants";
 // Device class, not window width: the width read at import time made an iPad
@@ -132,155 +132,40 @@ function allDaysFromArchive(arc) {
 }
 
 
-// ── Reading row ───────────────────────────────────────────────────────────────
-var ReadingRow = function(props) {
-  var rrS = useRrS();
-  var P = useArchiveTokens();
-  var META = readingMetaFor(useTheme().isDark);
-  var row = props.row;
-  var hourAssignments = props.hourAssignments;
-  var isLast = props.isLast;
-  var meta         = META[row.rKey] || { label: row.rKey, icon: "book-outline", color: P.T2 };
-  var isPsalm      = isPsalmSlot(row.rKey);
-  var isHom        = row.rKey === "homily";
-  var isExp        = row.rKey === "exposition";
-  var isCopticRow  = row.isCoptic === true;
-
-  var label;
-  if (isHom)                  label = "Homily — " + (row.author || row.refText);
-  else if (isExp)             label = "Exposition";
-  else if (row.index != null) label = meta.label + " " + (row.index + 1);
-  else                        label = meta.label;
-
-  var psalmReaders = isPsalm ? (hourAssignments[psalmReadersKey(row)] || []) : [];
-  var assignee     = !isPsalm ? (hourAssignments[row.slotKey] || null) : null;
-  var hasAssign    = isPsalm ? psalmReaders.length > 0 : !!assignee;
-
-  return (
-    <View style={[rrS.row, !isLast && rrS.border]}>
-      <View style={[rrS.iconBox, { backgroundColor: isCopticRow ? P.COPTIC_BG : meta.color + "20" }]}>
-        <Icon name={meta.icon} size={11} color={isCopticRow ? P.COPTIC_COLOR : meta.color} />
-      </View>
-      <View style={{ flex: 1 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-          <Text style={[rrS.type, { color: isCopticRow ? P.COPTIC_COLOR : meta.color }]}>{label}</Text>
-          {isCopticRow
-            ? <View style={rrS.copticBadge}><Text style={rrS.copticBadgeTxt}>COPTIC</Text></View>
-            : hasLanguagePicker(row.rKey) && (
-                <View style={rrS.langBadge}>
-                  <Text style={rrS.langBadgeTxt}>{langShort(effectiveLanguage(row, hourAssignments))}</Text>
-                </View>
-              )
-          }
-        </View>
-        {!!row.refText && !isHom && !isExp && (
-          <Text style={rrS.ref} numberOfLines={2}>{row.refText}</Text>
-        )}
-      </View>
-      <View style={rrS.assigneeCol}>
-        {hasAssign ? (
-          isPsalm ? (
-            <View style={{ gap: 3, alignItems: "flex-end" }}>
-              {psalmReaders.map(function(r, i) {
-                return (
-                  <View key={r.uid || r.name || i} style={[rrS.chip, isCopticRow && rrS.chipCoptic]}>
-                    <Avatar uid={r.uid} size={16} showBorder={false} style={rrS.avatarBg} />
-                    <Text style={[rrS.chipName, isCopticRow && rrS.chipNameCoptic]} numberOfLines={1}>{r.name}</Text>
-                  </View>
-                );
-              })}
-            </View>
-          ) : (
-            <View style={[rrS.chip, isCopticRow && rrS.chipCoptic]}>
-              <Avatar uid={assignee.uid} size={16} showBorder={false} style={rrS.avatarBg} />
-              <Text style={[rrS.chipName, isCopticRow && rrS.chipNameCoptic]} numberOfLines={1}>{assignee.name}</Text>
-            </View>
-          )
-        ) : (
-          <Text style={rrS.unassigned}>{"—"}</Text>
-        )}
-      </View>
-    </View>
-  );
-};
-const useRrS = makeStyles((t) => {
-  const P = archiveTokens(t);
-  return {
-row:            { flexDirection: "row", alignItems: "flex-start", paddingVertical: IS_TABLET ? 12 : 9, gap: 10 },
-border:         { borderBottomWidth: 1, borderBottomColor: P.SEP },
-iconBox:        { width: IS_TABLET ? 28 : 24, height: IS_TABLET ? 28 : 24, borderRadius: 7, justifyContent: "center", alignItems: "center", flexShrink: 0, marginTop: 1 },
-type:           { fontSize: IS_TABLET ? 11 : 10, fontWeight: "800", letterSpacing: 0.5, textTransform: "uppercase" },
-copticBadge:    { paddingHorizontal: 5, paddingVertical: 2, borderRadius: 4, backgroundColor: P.COPTIC_BG, borderWidth: 1, borderColor: P.COPTIC_BORDER },
-copticBadgeTxt: { fontSize: 9, fontWeight: "800", color: P.COPTIC_COLOR, letterSpacing: 0.3 },
-langBadge:      { paddingHorizontal: 5, paddingVertical: 2, borderRadius: 4, backgroundColor: P.CARD3 },
-langBadgeTxt:   { fontSize: 9, fontWeight: "700", color: P.T3, letterSpacing: 0.3 },
-ref:            { fontSize: IS_TABLET ? 13 : 12, color: P.T2, marginTop: 2, lineHeight: IS_TABLET ? 19 : 17 },
-assigneeCol:    { alignItems: "flex-end", flexShrink: 0, maxWidth: "42%" },
-chip:           { flexDirection: "row", alignItems: "center", gap: 5, backgroundColor: "rgba(48,209,88,0.08)", borderWidth: 1, borderColor: "rgba(48,209,88,0.18)", borderRadius: 20, paddingVertical: IS_TABLET ? 4 : 3, paddingHorizontal: IS_TABLET ? 8 : 6 },
-chipCoptic:     { backgroundColor: P.COPTIC_BG, borderColor: P.COPTIC_BORDER },
-chipName:       { fontSize: IS_TABLET ? 12 : 11, fontWeight: "600", color: P.GREEN, maxWidth: 90 },
-chipNameCoptic: { color: P.COPTIC_COLOR },
-unassigned:     { fontSize: 14, color: P.T3 },
-// Background the old local Avatar painted behind the image. In the per-theme
-// sheet so the reference is stable and Avatar's React.memo still holds.
-avatarBg:       { backgroundColor: P.CARD3 },
-  };
-});
-
 // ── Hour card ─────────────────────────────────────────────────────────────────
 var HourCard = function(props) {
   var hcS = useHcS();
-  var P = useArchiveTokens();
   var hour = props.hour;
   var hourAssignments = props.hourAssignments;
-  var rows              = expandReadings(hour, hourAssignments);
-  var assignableRows    = rows.filter(function(r) { return isAssignableSlot(r.rKey) || isPsalmSlot(r.rKey); });
-  var counts            = countSlots(hour, hourAssignments);
-  var total             = counts.total;
-  var filled            = counts.filled;
-  var complete          = total > 0 && filled === total;
-  var pct               = total > 0 ? Math.round(filled / total * 100) : 0;
+  var fs = props.fontScale;
+  var rows = expandReadings(hour, hourAssignments)
+    .filter(function(r) { return isAssignableSlot(r.rKey) || isPsalmSlot(r.rKey); });
+  var counts   = countSlots(hour, hourAssignments);
+  var complete = counts.total > 0 && counts.filled === counts.total;
 
   return (
     <View style={hcS.card}>
       <View style={hcS.cardTop}>
-        <View style={[hcS.accent, { backgroundColor: complete ? P.GREEN : pct > 0 ? P.BLUE : P.CARD3 }]} />
-        <Text style={hcS.label}>{hour.label}</Text>
-        <View style={[hcS.badge, complete && hcS.badgeGreen]}>
-          {complete
-            ? <Icon name="check" size={10} color={P.GREEN} />
-            : <Text style={hcS.badgeTxt}>{pct + "%"}</Text>
-          }
-        </View>
+        <Text style={[hcS.label, { fontSize: 17 * fs }]}>{hour.label}</Text>
+        <Text style={[hcS.count, complete && hcS.countDone, { fontSize: 13 * fs }]}>
+          {complete ? "All assigned" : (counts.filled + " of " + counts.total)}
+        </Text>
       </View>
-      {assignableRows.length > 0 && (
-        <View style={hcS.body}>
-          {assignableRows.map(function(row, i) {
-            return (
-              <ReadingRow
-                key={row.slotKey}
-                row={row}
-                hourAssignments={hourAssignments}
-                isLast={i === assignableRows.length - 1}
-              />
-            );
-          })}
-        </View>
-      )}
+      {rows.map(function(row) {
+        return <PaschaReadingRow key={row.slotKey} row={row} hourAssignments={hourAssignments}
+          empty="No reader" fontScale={fs} />;
+      })}
     </View>
   );
 };
 const useHcS = makeStyles((t) => {
   const P = archiveTokens(t);
   return {
-card:      { backgroundColor: P.HOUR_CARD, borderRadius: IS_TABLET ? 16 : 12, marginBottom: IS_TABLET ? 12 : 8, overflow: "hidden" },
-cardTop:   { flexDirection: "row", alignItems: "center", padding: IS_TABLET ? 16 : 12, gap: 10 },
-accent:    { width: 3, alignSelf: "stretch", borderRadius: 2, flexShrink: 0 },
-label:     { flex: 1, fontSize: IS_TABLET ? 15 : 13, fontWeight: "700", color: P.T1 },
-badge:     { paddingHorizontal: IS_TABLET ? 10 : 8, paddingVertical: IS_TABLET ? 4 : 3, borderRadius: 10, backgroundColor: P.CARD3 },
-badgeGreen:{ backgroundColor: "rgba(48,209,88,0.1)", borderWidth: 1, borderColor: "rgba(48,209,88,0.25)" },
-badgeTxt:  { fontSize: IS_TABLET ? 12 : 11, fontWeight: "700", color: P.T2 },
-body:      { borderTopWidth: 1, borderTopColor: P.SEP, paddingHorizontal: IS_TABLET ? 16 : 12, paddingBottom: IS_TABLET ? 10 : 8 },
+card:      { backgroundColor: P.HOUR_CARD, borderRadius: 12, marginBottom: 12, paddingHorizontal: 14, paddingTop: 12, paddingBottom: 4 },
+cardTop:   { flexDirection: "row", alignItems: "baseline", gap: 10, paddingBottom: 8 },
+label:     { flex: 1, fontWeight: "700", color: P.T1 },
+count:     { color: P.T2 },
+countDone: { color: P.GREEN },
   };
 });
 
@@ -289,7 +174,6 @@ var DayTabStrip = function(props) {
   var tsS = useTsS();
   var days = props.days;
   var selectedIndex = props.selectedIndex;
-  var schedule = props.schedule;
   var easterDate = props.easterDate;
   var onSelect = props.onSelect;
   var scrollRef = useRef(null);
@@ -304,20 +188,15 @@ var DayTabStrip = function(props) {
     <ScrollView ref={scrollRef} horizontal showsHorizontalScrollIndicator={false}
       contentContainerStyle={tsS.content} style={tsS.bar}>
       {days.map(function(day, i) {
-        var dt = dayTotals(day, schedule != null && schedule[day.id] != null ? schedule[day.id] : {});
-        var complete = dt.total > 0 && dt.filled === dt.total;
-        var started  = dt.filled > 0 && !complete;
         var active   = i === selectedIndex;
         var dateStr  = easterDate ? calcDate(easterDate, day.easterOffset) : null;
         return (
           <TouchableOpacity key={day.id} onPress={function() { onSelect(i); }}
             style={[tsS.tab, active && tsS.tabActive]} activeOpacity={0.75}>
-            <View style={[tsS.dot, complete ? tsS.dotGreen : started ? tsS.dotBlue : tsS.dotGray]} />
-            <Text style={[tsS.label, active && tsS.labelActive]} numberOfLines={2}
-              adjustsFontSizeToFit minimumFontScale={0.65}>
+            <Text style={[tsS.label, active && tsS.labelActive, { fontSize: 14 * props.fontScale }]} numberOfLines={1}>
               {day.shortLabel}
             </Text>
-            {dateStr != null && <Text style={[tsS.date, active && tsS.dateActive]}>{dateStr}</Text>}
+            {dateStr != null && <Text style={[tsS.date, active && tsS.dateActive, { fontSize: 12 * props.fontScale }]}>{dateStr}</Text>}
           </TouchableOpacity>
         );
       })}
@@ -331,13 +210,9 @@ bar:         { backgroundColor: P.BG, borderBottomWidth: 1, borderBottomColor: P
 content:     { paddingHorizontal: IS_TABLET ? 14 : 10, paddingVertical: IS_TABLET ? 12 : 8, gap: IS_TABLET ? 10 : 7, flexDirection: "row" },
 tab:         { paddingHorizontal: IS_TABLET ? 14 : 10, paddingVertical: IS_TABLET ? 10 : 7, borderRadius: 12, backgroundColor: P.CARD, alignItems: "center", justifyContent: "center", minWidth: IS_TABLET ? 80 : 66, minHeight: IS_TABLET ? 70 : 56 },
 tabActive:   { backgroundColor: P.BLUEDIM, borderWidth: 1, borderColor: "rgba(10,132,255,0.35)" },
-dot:         { width: IS_TABLET ? 8 : 6, height: IS_TABLET ? 8 : 6, borderRadius: 4, marginBottom: IS_TABLET ? 6 : 4 },
-dotGray:     { backgroundColor: P.T3 },
-dotBlue:     { backgroundColor: P.BLUE },
-dotGreen:    { backgroundColor: P.GREEN },
-label:       { fontSize: IS_TABLET ? 13 : 11, fontWeight: "600", color: P.T2, textAlign: "center", lineHeight: IS_TABLET ? 17 : 14 },
+label:       { fontSize: IS_TABLET ? 13 : 11, fontWeight: "600", color: P.T2, textAlign: "center" },
 labelActive: { color: P.BLUE, fontWeight: "700" },
-date:        { fontSize: IS_TABLET ? 10 : 9, color: P.T3, marginTop: IS_TABLET ? 4 : 2 },
+date:        { color: P.T2, marginTop: IS_TABLET ? 4 : 2 },
 dateActive:  { color: P.BLUE_DATE },
   };
 });
@@ -417,6 +292,7 @@ var PaschaArchiveViewer = function(props) {
   var P = useArchiveTokens();
   var visible = props.visible;
   var churchId = props.churchId;
+  var fs = props.fontScale != null ? props.fontScale : 1;
   var onClose = props.onClose;
 
   var _archives = useState([]);
@@ -437,7 +313,9 @@ var PaschaArchiveViewer = function(props) {
         snap.forEach(function(doc) {
           if (!doc.id.startsWith("archive_")) return;
           var data = doc.data();
-          found.push(Object.assign({ year: doc.id.replace("archive_", "") }, data));
+          var arc = Object.assign({ year: doc.id.replace("archive_", "") }, data);
+          arc.schedule = withOldGospelReaders(allDaysFromArchive(arc), arc.schedule || {});
+          found.push(arc);
         });
         found.sort(function(a, b) { return b.year - a.year; });
         setArchives(found);
@@ -507,9 +385,9 @@ var PaschaArchiveViewer = function(props) {
               <DayTabStrip
                 days={selectedAllDays}
                 selectedIndex={dayIndex}
-                schedule={selected.schedule}
                 easterDate={selected.easterDate}
                 onSelect={handleDaySelect}
+                fontScale={fs}
               />
               {currentDay != null ? (
                 <ScrollView
@@ -519,9 +397,9 @@ var PaschaArchiveViewer = function(props) {
                 >
                   <View style={avS.dayHeader}>
                     <View style={{ flex: 1 }}>
-                      <Text style={avS.dayLabel}>{currentDay.label}</Text>
+                      <Text style={[avS.dayLabel, { fontSize: 20 * fs }]}>{currentDay.label}</Text>
                       {selected.easterDate && (
-                        <Text style={avS.dayDate}>{calcDate(selected.easterDate, currentDay.easterOffset)}</Text>
+                        <Text style={[avS.dayDate, { fontSize: 14 * fs }]}>{calcDate(selected.easterDate, currentDay.easterOffset)}</Text>
                       )}
                     </View>
                     {(function() {
@@ -550,6 +428,7 @@ var PaschaArchiveViewer = function(props) {
                         key={h.id}
                         hour={h}
                         hourAssignments={currentDaySchedule[h.id] || {}}
+                        fontScale={fs}
                       />
                     );
                   })}
