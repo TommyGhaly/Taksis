@@ -5,7 +5,8 @@
  * change in full: who they replaced, why, who made it and when. The story
  * comes from utils/weekChanges.
  *
- * Render it as the last child of the row's card, so it spans the card's width.
+ * Render it as the last child of the row's card: it extends over the card's
+ * padding so the whole bottom of the card is tappable.
  */
 import React, { useState } from "react";
 import { View, Text, TouchableOpacity, Modal } from "react-native";
@@ -70,16 +71,18 @@ const SlotChangeBadge = ({ change, personName, tourRef }) => {
         accessibilityRole="button"
         accessibilityLabel={`${personName || "This server"}: ${change.title}. Show details.`}
       >
-        <Icon name="swap-horizontal" size={14} color={lineColor(t)} style={styles.lineIcon} />
-        <Text style={styles.footerText} numberOfLines={1}>
-          <Text style={[styles.footerTitle, { color: lineColor(t) }]}>{change.title}</Text>
-          {[actorFirstName(change.actor), shortDate(change.at)]
-            .filter(Boolean)
-            .map((part) => ` · ${part}`)
-            .join("")}
-        </Text>
-        <Text style={[styles.footerLink, { color: lineColor(t) }]}>Details</Text>
-        <Icon name="chevron-right" size={16} color={lineColor(t)} />
+        <View style={styles.footerLine}>
+          <Icon name="swap-horizontal" size={14} color={lineColor(t)} style={styles.lineIcon} />
+          <Text style={styles.footerText} numberOfLines={1}>
+            <Text style={[styles.footerTitle, { color: lineColor(t) }]}>{change.title}</Text>
+            {[actorFirstName(change.actor), shortDate(change.at)]
+              .filter(Boolean)
+              .map((part) => ` · ${part}`)
+              .join("")}
+          </Text>
+          <Text style={[styles.footerLink, { color: lineColor(t) }]}>Details</Text>
+          <Icon name="chevron-right" size={16} color={lineColor(t)} />
+        </View>
       </TouchableOpacity>
 
       <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
@@ -118,11 +121,20 @@ const SlotChangeBadge = ({ change, personName, tourRef }) => {
 
 const useStyles = makeStyles((t) => ({
   lineIcon: { marginRight: 5 },
-  // Full width along the bottom of the row card, under a hairline.
+  // The tap area bleeds through the row card's padding (18 / 16, listItem in
+  // EditSchedule) to its edges. Without that, a tap just below or beside the
+  // text lands on the card, which opens the person's profile instead.
   footer: {
+    marginTop: 4,
+    marginHorizontal: -18,
+    marginBottom: -16,
+    paddingTop: 8,
+    paddingHorizontal: 18,
+    paddingBottom: 16,
+  },
+  footerLine: {
     flexDirection: "row",
     alignItems: "center",
-    marginTop: 12,
     paddingTop: 10,
     borderTopWidth: 1,
     borderTopColor: t.border,

@@ -108,6 +108,8 @@ const useStyles = makeStyles((t) => ({
     marginRight: 10,
   },
   name: {
+    // Wraps inside the card; without this a long name runs out past its edge.
+    flexShrink: 1,
     fontSize: 18,
     color: t.text,
     fontWeight: "600",
